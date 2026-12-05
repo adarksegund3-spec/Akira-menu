@@ -1,6 +1,7 @@
 --[[
     AGN MENU • Sinuca
     Versão 8.1
+    UI: WindUI (github.com/Footagesus/WindUI)
 ]]
 
 for _, key in ipairs({ "__AGN_POOL", "__POOLGOD" }) do
@@ -30,7 +31,6 @@ local function main()
     local TweenService = game:GetService("TweenService")
     local UserInputService = game:GetService("UserInputService")
     local ReplicatedStorage = game:GetService("ReplicatedStorage")
-    local TextService = game:GetService("TextService")
 
     local player = Players.LocalPlayer
     while not player do
@@ -38,6 +38,25 @@ local function main()
         player = Players.LocalPlayer
     end
     local playerGui = player:WaitForChild("PlayerGui")
+
+    ----------------------------------------------------------------------
+    -- WindUI oficial
+    ----------------------------------------------------------------------
+    local WindUI
+    for _, url in ipairs({
+        "https://github.com/Footagesus/WindUI/releases/latest/download/main.lua",
+        "https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua",
+    }) do
+        local ok, lib = pcall(function() return loadstring(game:HttpGet(url))() end)
+        if ok and lib then
+            WindUI = lib
+            break
+        end
+    end
+    if not WindUI then
+        systemNotify("AGN MENU", "Não foi possível carregar a WindUI (verifique o GitHub/executor).")
+        return
+    end
 
     ----------------------------------------------------------------------
     -- Motor do jogo
@@ -79,7 +98,7 @@ local function main()
     end
 
     ----------------------------------------------------------------------
-    -- Estado, configurações e tema
+    -- Estado, configurações e cores
     ----------------------------------------------------------------------
     local alive = true
     local connections = {}
@@ -105,18 +124,29 @@ local function main()
         PocketMarkers = true,
         GuideOpacity = 0.85,
         SpinPreset = "Center",
+        -- linhas
+        LineThickness = 2.5,
+        LineFilter = "Todas",      -- Todas | Minhas | Inimigas | Escolhidas
+        LineBalls = {},            -- [número] = true (usado em "Escolhidas")
+        LineVersion = 0,
+        ShowCueLine = true,
+        ShowTargetLine = true,
+        ShowDeflect = true,
+        ShowGhostRing = true,
+        ShowGhostDots = true,
+        PocketRoutes = false,
+        -- ritmo da mira automática
+        AimSpeed = 1.0,
+        AimHold = 1.0,
+        ChargeTime = 0.55,
+        -- visual
+        Shimmer = true,
     }
 
     local Theme = {
-        Bg = Color3.fromRGB(13, 14, 20),
-        Panel = Color3.fromRGB(18, 19, 28),
         Card = Color3.fromRGB(25, 27, 38),
-        CardHover = Color3.fromRGB(34, 37, 52),
-        Border = Color3.fromRGB(46, 50, 70),
         Text = Color3.fromRGB(236, 239, 250),
-        Dim = Color3.fromRGB(137, 144, 170),
-        Accent = Color3.fromRGB(94, 129, 255),
-        Accent2 = Color3.fromRGB(150, 92, 255),
+        Accent = Color3.fromRGB(109, 139, 255),
         Good = Color3.fromRGB(0, 230, 118),
         Bad = Color3.fromRGB(255, 68, 68),
         Warn = Color3.fromRGB(255, 200, 0),
@@ -137,7 +167,17 @@ local function main()
 
     local Live = { Input = nil, Rules = nil }
     local UI = {}
-    local notify
+
+    local function notify(title, body, color)
+        pcall(function()
+            WindUI:Notify({
+                Title = title,
+                Content = body or "",
+                Icon = "bell",
+                Duration = 3,
+            })
+        end)
+    end
 
     local function ease(t)
         if t < 0.5 then
@@ -375,6 +415,19 @@ local function main()
             return number >= 1 and number <= 7
         end
         return number >= 9 and number <= 15
+    end
+
+    -- Filtro de bolas que recebem linha (aba "Linhas")
+    local function lineAllowed(number)
+        local filter = Config.LineFilter
+        if filter == "Todas" then
+            return true
+        elseif filter == "Minhas" then
+            return isLegalFirst(number)
+        elseif filter == "Inimigas" then
+            return not isLegalFirst(number)
+        end
+        return Config.LineBalls[number] == true
     end
 
     local function getTargets(sim)
@@ -868,7 +921,7 @@ local function main()
     end
 
     ----------------------------------------------------------------------
-    -- Ações (todo movimento automático desliza com aceleração natural)
+    -- Ações (movimento automático em ritmo natural: desliza, assenta, carrega e só então taca)
     ----------------------------------------------------------------------
     local Actions = {}
     local anim
@@ -910,7 +963,7 @@ local function main()
             turn = (current.X * target.Y - current.Y * target.X) >= 0 and 1 or -1,
             total = angle,
             start = os.clock(),
-            duration = math.clamp(0.22 + angle * 0.45, 0.25, 0.95),
+            duration = math.clamp((0.45 + angle * 0.8) / math.max(Config.AimSpeed, 0.2), 0.35, 3),
         }
         lockAim(input)
         return true
@@ -922,7 +975,7 @@ local function main()
             return false
         end
         local started = os.clock()
-        while alive and anim and os.clock() - started < 1.6 do
+        while alive and anim and os.clock() - started < 4 do
             task.wait()
         end
         return true
@@ -985,18 +1038,79 @@ local function main()
         return "Bola " .. shot.Ball.Number
     end
 
+    -- Tacada completa em ritmo natural:
+    -- 1) desliza a mira  2) assenta e segura o alinhamento  3) carrega a força aos poucos  4) taca
+    function Actions.humanShot(shot, allowBallInHand)
+        local function stillAiming()
+            local live = Live.Input
+            if not (alive and live) then
+                return false
+            end
+            local state = live.State
+            if state == "Aiming" or state == "Charging" then
+                return true
+            end
+            return allowBallInHand == true and state == "BallInHand"
+        end
+
+        Actions.glideAndWait(shot.Dir)
+        if not stillAiming() then
+            return false, "A mira foi interrompida"
+        end
+
+        -- assenta: mantém a mira firme no alvo antes de começar a força
+        local holdUntil = os.clock() + math.max(Config.AimHold, 0)
+        while alive and os.clock() < holdUntil do
+            if not stillAiming() or not isMyTurn() then
+                return false, "A mira foi interrompida"
+            end
+            local live = Live.Input
+            live.Direction = shot.Dir
+            lockAim(live)
+            task.wait()
+        end
+
+        -- carrega a força gradualmente (a barra do HUD acompanha)
+        local charge = Config.ChargeTime
+        if charge > 0.05 then
+            local started = os.clock()
+            while alive do
+                if not stillAiming() or not isMyTurn() then
+                    return false, "A mira foi interrompida"
+                end
+                local live = Live.Input
+                local t = math.clamp((os.clock() - started) / charge, 0, 1)
+                local power = shot.Power * (1 - (1 - t) ^ 2)
+                live.Power = power
+                live.Direction = shot.Dir
+                lockAim(live)
+                if HudRenderer and HudRenderer.SetPower and live.Hud then
+                    pcall(HudRenderer.SetPower, live.Hud, power)
+                end
+                if t >= 1 then
+                    break
+                end
+                task.wait()
+            end
+        end
+
+        if not stillAiming() then
+            return false, "A mira foi interrompida"
+        end
+        local ok, reason = Actions.fire(shot.Dir, shot.Power)
+        Actions.releaseAim()
+        return ok, reason
+    end
+
     function Actions.shootBest()
         local shot = Solver.await()
         if not shot then
             return false, Solver.lastError and "Falha ao calcular a tacada" or "Nenhuma tacada disponível"
         end
-        Actions.glideAndWait(shot.Dir)
-        task.wait(0.12)
-        local ok, reason = Actions.fire(shot.Dir, shot.Power)
-        Actions.releaseAim()
+        local ok, reason = Actions.humanShot(shot, false)
         if ok then
             notify("Tacada executada", string.format("%s • %d%% [%s]", shotName(shot),
-                math.floor(shot.Power * 100), POWER_LABELS[shot.PowerKey] or "MÁX."), Theme.Gold)
+                math.floor(shot.Power * 100), POWER_LABELS[shot.PowerKey] or "MÁX."))
         end
         return ok, reason
     end
@@ -1005,13 +1119,13 @@ local function main()
         local shot = Solver.await()
         if shot and Live.Input then
             Actions.glideAndWait(shot.Dir)
-            notify("Mira na melhor bola", shotName(shot), Theme.Accent)
+            notify("Mira na melhor bola", shotName(shot))
             task.wait(0.8)
             if not Config.StickyAim then
                 Actions.releaseAim()
             end
         else
-            notify("Mira", "Nenhuma tacada disponível", Theme.Bad)
+            notify("Mira", "Nenhuma tacada disponível")
         end
     end
 
@@ -1059,7 +1173,6 @@ local function main()
             end
         end
 
-        -- Linhas de tacada livres, calculadas uma única vez (não dependem do ponto)
         local lines = {}
         for _, ball in ipairs(getTargets(sim)) do
             for _, pocket in ipairs(pockets) do
@@ -1119,7 +1232,7 @@ local function main()
 
         -- Arrasta a bola branca até o ponto escolhido
         local startPos = cue.Position
-        local duration = math.clamp((bestSpot - startPos).Magnitude / 70 + 0.2, 0.25, 0.9)
+        local duration = math.clamp((bestSpot - startPos).Magnitude / 55 + 0.35, 0.4, 1.2)
         local started = os.clock()
         while true do
             local live = Live.Input
@@ -1140,7 +1253,7 @@ local function main()
             task.wait()
         end
 
-        notify("Bola posicionada", string.format("(%.1f, %.1f)", bestSpot.X, bestSpot.Y), Theme.Good)
+        notify("Bola posicionada", string.format("(%.1f, %.1f)", bestSpot.X, bestSpot.Y))
         return true
     end
 
@@ -1179,7 +1292,7 @@ local function main()
         overlayGui.Parent = playerGui
         Overlay.Gui = overlayGui
 
-        for _ = 1, 50 do
+        for _ = 1, 140 do
             local line = Instance.new("Frame")
             line.AnchorPoint = Vector2.new(0.5, 0.5)
             line.BorderSizePixel = 0
@@ -1190,7 +1303,7 @@ local function main()
             Overlay.lines[#Overlay.lines + 1] = line
         end
 
-        for _ = 1, 80 do
+        for _ = 1, 100 do
             local holder = Instance.new("Frame")
             holder.AnchorPoint = Vector2.new(0.5, 0.5)
             holder.BackgroundTransparency = 1
@@ -1248,6 +1361,11 @@ local function main()
         return math.clamp(1 - (1 - (base or 0)) * factor, 0, 1)
     end
 
+    -- A espessura escolhida pelo usuário multiplica a espessura-base de cada traço
+    local function thick(base)
+        return math.max((base or 2) * (Config.LineThickness / 2.5), 0.75)
+    end
+
     local function drawLine(from, to, color, thickness, transparency)
         if not (from and to) then
             return
@@ -1266,7 +1384,7 @@ local function main()
         local line = Overlay.lines[index]
         line.Visible = true
         line.Position = UDim2.fromOffset((from.X + to.X) * 0.5, (from.Y + to.Y) * 0.5)
-        line.Size = UDim2.fromOffset(length, thickness or 2)
+        line.Size = UDim2.fromOffset(length, thick(thickness))
         line.Rotation = math.deg(math.atan2(delta.Y, delta.X))
         line.BackgroundColor3 = color or Theme.White
         line.BackgroundTransparency = opacity(transparency or 0.15)
@@ -1288,7 +1406,7 @@ local function main()
         entry.holder.Position = UDim2.fromOffset(center.X, center.Y)
         entry.holder.Size = UDim2.fromOffset(size, size)
         entry.stroke.Color = color or Theme.White
-        entry.stroke.Thickness = thickness or 2
+        entry.stroke.Thickness = thick(thickness)
         entry.stroke.Transparency = opacity(strokeTransparency or 0.15)
         entry.fill.BackgroundColor3 = color or Theme.White
         entry.fill.BackgroundTransparency = opacity(fillTransparency or 1)
@@ -1474,6 +1592,39 @@ local function main()
 
     local frameKey
 
+    -- Rotas bola -> caçapa das bolas permitidas pelo filtro (cache por mesa/filtro)
+    local routeCache = { key = nil, list = {} }
+    local function getRoutes(sim, cue)
+        local key = tostring(frameKey) .. "|" .. Config.LineFilter .. "|" .. Config.LineVersion
+        if routeCache.key == key and routeCache.sim == sim then
+            return routeCache.list
+        end
+        local list = {}
+        for n = 1, 15 do
+            local ball = sim.Balls[n]
+            if isActive(ball) and lineAllowed(n) then
+                local bestPocket, bestAlign = nil, -2
+                for _, pocket in ipairs(pockets) do
+                    local toPocket = pocket.MouthCentre - ball.Position
+                    if toPocket.Magnitude > 0.5 and not pathBlocked(sim, ball, ball.Position, pocket.MouthCentre) then
+                        local pocketDir = toPocket.Unit
+                        local ghost = ball.Position - pocketDir * Constants.BallDiameter
+                        local toGhost = ghost - cue.Position
+                        local align = toGhost.Magnitude > 0.5 and toGhost.Unit:Dot(pocketDir) or -1
+                        if align > bestAlign then
+                            bestAlign, bestPocket = align, pocket
+                        end
+                    end
+                end
+                if bestPocket then
+                    list[#list + 1] = { ball = ball, pocket = bestPocket, align = bestAlign }
+                end
+            end
+        end
+        routeCache = { key = key, sim = sim, list = list }
+        return list
+    end
+
     local function renderGuides()
         beginDraw()
         local input = Live.Input
@@ -1552,6 +1703,18 @@ local function main()
             end
         end
 
+        -- Rotas até a caçapa das bolas escolhidas no filtro
+        if Config.PocketRoutes then
+            for _, route in ipairs(getRoutes(sim, cue)) do
+                local a, va = tableToScreen(route.ball.Position)
+                local b, vb = tableToScreen(route.pocket.VisualCentre)
+                if a and b and (va or vb) then
+                    local color = route.align > 0.5 and Theme.Good or (route.align > 0.2 and Theme.Warn or Theme.Bad)
+                    drawLine(a, b, color, 1.6, 0.45)
+                end
+            end
+        end
+
         local direction = input.Direction
         if not direction or direction.Magnitude < 1e-4 then
             Overlay.PowerTag.Visible = false
@@ -1572,22 +1735,26 @@ local function main()
         local cueScreen = tableToScreen(cue.Position)
         local ghost = prediction.Ghost or cue.Position
         local ghostScreen = tableToScreen(ghost)
-        if cueScreen and ghostScreen then
+        if Config.ShowCueLine and cueScreen and ghostScreen then
             drawLine(cueScreen, ghostScreen, Theme.Cue, 2, 0.15)
         end
 
         if prediction.Kind == "Ball" and prediction.Other then
             local object = sim.Balls[prediction.Other]
             local color = isLegalFirst(prediction.Other) and Theme.Good or Theme.Bad
-            if ghostScreen then
+            local allowed = lineAllowed(prediction.Other)
+            if Config.ShowGhostRing and ghostScreen then
                 drawCircle(ghostScreen, ballScreenRadius, color, 2, 1.0, 0.1)
             end
-            if object and prediction.ObjectDirection and prediction.ObjectDistance then
+            if allowed and Config.ShowTargetLine and object
+                and prediction.ObjectDirection and prediction.ObjectDistance then
                 local length = Config.LongLines and Config.LineLength or prediction.ObjectDistance
                 local points, pocket = extendPath(object.Position, prediction.ObjectDirection, length)
                 if Config.LongLines then
                     drawSplitPath(points, prediction.ObjectDistance, color, 2.5, 0.1, 0.65)
-                    drawGhostChain(points, color, ballScreenRadius * 0.55, 6, 20)
+                    if Config.ShowGhostDots then
+                        drawGhostChain(points, color, ballScreenRadius * 0.55, 6, 20)
+                    end
                 else
                     drawSplitPath(points, prediction.ObjectDistance, color, 2.5, 0.12, 1)
                 end
@@ -1598,24 +1765,28 @@ local function main()
                     end
                 end
             end
-            local cueDir, cueDist = cueDeflect(sim, direction, prediction, power)
-            if cueDir and cueDist and cueDist > 0.5 then
-                local length = Config.LongLines and Config.LineLength or cueDist
-                local points, pocket = extendPath(ghost, cueDir, length)
-                if Config.LongLines then
-                    drawSplitPath(points, cueDist, Theme.Deflect, 2, 0.15, 0.7)
-                    drawGhostChain(points, Theme.Deflect, ballScreenRadius * 0.5, 6, 20)
-                else
-                    drawSplitPath(points, cueDist, Theme.Deflect, 2, 0.2, 1)
-                end
-                if pocket then
-                    local screen, visible = tableToScreen(pocket.VisualCentre)
-                    if visible then
-                        drawCircle(screen, math.max(inchesToScreen(pocket.Radius), 5), Theme.Bad, 2.5, 1.0, 0.05)
+            if allowed and Config.ShowDeflect then
+                local cueDir, cueDist = cueDeflect(sim, direction, prediction, power)
+                if cueDir and cueDist and cueDist > 0.5 then
+                    local length = Config.LongLines and Config.LineLength or cueDist
+                    local points, pocket = extendPath(ghost, cueDir, length)
+                    if Config.LongLines then
+                        drawSplitPath(points, cueDist, Theme.Deflect, 2, 0.15, 0.7)
+                        if Config.ShowGhostDots then
+                            drawGhostChain(points, Theme.Deflect, ballScreenRadius * 0.5, 6, 20)
+                        end
+                    else
+                        drawSplitPath(points, cueDist, Theme.Deflect, 2, 0.2, 1)
+                    end
+                    if pocket then
+                        local screen, visible = tableToScreen(pocket.VisualCentre)
+                        if visible then
+                            drawCircle(screen, math.max(inchesToScreen(pocket.Radius), 5), Theme.Bad, 2.5, 1.0, 0.05)
+                        end
                     end
                 end
             end
-        elseif ghostScreen and prediction.Kind ~= "None" then
+        elseif Config.ShowGhostRing and ghostScreen and prediction.Kind ~= "None" then
             drawCircle(ghostScreen, ballScreenRadius, Theme.Warn, 2, 1.0, 0.2)
         end
 
@@ -1648,776 +1819,249 @@ local function main()
     end
 
     ----------------------------------------------------------------------
-    -- Interface (estilo WindUI)
+    -- Interface (WindUI oficial) — tema Obsidian + shimmer em todo o menu
     ----------------------------------------------------------------------
-    local function new(className, props, parent)
-        local instance = Instance.new(className)
-        for key, value in pairs(props) do
-            instance[key] = value
-        end
-        if parent then
-            instance.Parent = parent
-        end
-        return instance
-    end
+    local function hex(value) return Color3.fromHex(value) end
 
-    local function corner(instance, radius)
-        return new("UICorner", { CornerRadius = UDim.new(0, radius or 10) }, instance)
-    end
-
-    local function stroke(instance, color, thickness, transparency)
-        return new("UIStroke", {
-            Color = color or Theme.Border,
-            Thickness = thickness or 1,
-            Transparency = transparency or 0.4,
-            ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-        }, instance)
-    end
-
-    local function label(parent, text, size, color, font, props)
-        local instance = new("TextLabel", {
-            BackgroundTransparency = 1,
-            BorderSizePixel = 0,
-            Text = text,
-            TextSize = size,
-            TextColor3 = color,
-            Font = font,
-            TextXAlignment = Enum.TextXAlignment.Left,
+    local themeName = "Dark"
+    if pcall(function()
+        WindUI:AddTheme({
+            Name = "Obsidian",
+            Background = hex("#050608"),
+            Accent = hex("#0a0c11"),
+            Dialog = hex("#0c0e14"),
+            Outline = hex("#1b2030"),
+            Text = hex("#e9ecf5"),
+            Placeholder = hex("#646c88"),
+            Button = hex("#171c2a"),
+            Icon = hex("#8d96b3"),
+            Toggle = hex("#6d8bff"),
+            Slider = hex("#6d8bff"),
+            Checkbox = hex("#6d8bff"),
+            Primary = hex("#6d8bff"),
+            PanelBackground = hex("#ffffff"),
+            PanelBackgroundTransparency = 0.975,
+            LabelBackground = hex("#ffffff"),
+            LabelBackgroundTransparency = 0.96,
         })
-        if props then
-            for key, value in pairs(props) do
-                instance[key] = value
-            end
-        end
-        instance.Parent = parent
-        return instance
+    end) then
+        themeName = "Obsidian"
     end
 
-    local function tween(instance, duration, props, style)
-        TweenService:Create(instance, TweenInfo.new(duration, style or Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play()
+    local Window = WindUI:CreateWindow({
+        Title = "AGN MENU",
+        Icon = "crosshair",
+        Author = "Assistente de Sinuca  •  v8.1",
+        Folder = "AGN_Sinuca",
+        Size = UDim2.fromOffset(580, 430),
+        Theme = themeName,
+        Transparent = true,
+        Resizable = true,
+        SideBarWidth = 170,
+    })
+    if not Window then
+        systemNotify("AGN MENU", "A janela da WindUI não pôde ser criada.")
+        return
     end
+    UI.Window = Window
 
-    local function gradient(parent, rotation)
-        return new("UIGradient", {
-            Color = ColorSequence.new(Theme.Accent, Theme.Accent2),
-            Rotation = rotation or 45,
-        }, parent)
-    end
-
-    local function measure(text, size, width)
-        if not text or text == "" then
-            return 0
-        end
-        return TextService:GetTextSize(text, size, Enum.Font.Gotham, Vector2.new(math.max(width, 40), 2000)).Y
-    end
-
-    local function isPointer(input)
-        return input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch
-    end
-
-    -- Gerenciador único de arrastos (janela, orbe e sliders)
-    local activeDrag
-    connect(UserInputService.InputChanged, function(input)
-        if activeDrag and (input.UserInputType == Enum.UserInputType.MouseMovement
-            or input.UserInputType == Enum.UserInputType.Touch) then
-            activeDrag.move(Vector2.new(input.Position.X, input.Position.Y))
-        end
+    pcall(function()
+        Window:EditOpenButton({
+            Title = "AGN",
+            Icon = "crosshair",
+            CornerRadius = UDim.new(0, 16),
+            StrokeThickness = 2,
+            Color = ColorSequence.new(Color3.fromRGB(109, 139, 255), Color3.fromRGB(20, 24, 40)),
+            Draggable = true,
+            Enabled = true,
+            OnlyMobile = false,
+        })
     end)
-    connect(UserInputService.InputEnded, function(input)
-        if activeDrag and isPointer(input) then
-            local finish = activeDrag.finish
-            activeDrag = nil
-            if finish then
-                finish()
-            end
+    pcall(function() Window:SetToggleKey(Enum.KeyCode.RightShift) end)
+
+    -- Shimmer: poucos objetos, só tweens (sem custo por quadro)
+    local windowOpen = true
+    local FX = { gen = 0, cont = nil }
+
+    local function findHost()
+        local frame
+        pcall(function() frame = Window.UIElements.Main end)
+        if typeof(frame) == "Instance" and frame:IsA("GuiObject")
+            and not frame:FindFirstChildOfClass("UIListLayout") then
+            return frame
         end
-    end)
-
-    local function makeDraggable(handle, target)
-        local state = { moved = false }
-        connect(handle.InputBegan, function(input)
-            if not isPointer(input) then
-                return
-            end
-            local startPos = Vector2.new(input.Position.X, input.Position.Y)
-            local origin = target.Position
-            state.moved = false
-            activeDrag = {
-                move = function(pos)
-                    local delta = pos - startPos
-                    if delta.Magnitude > 6 then
-                        state.moved = true
-                    end
-                    if state.moved then
-                        target.Position = UDim2.new(origin.X.Scale, origin.X.Offset + delta.X,
-                            origin.Y.Scale, origin.Y.Offset + delta.Y)
-                    end
-                end,
-            }
-        end)
-        return state
-    end
-
-    local viewport = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
-    local windowWidth = math.clamp(viewport.X - 24, 300, 560)
-    local windowHeight = math.clamp(viewport.Y - 40, 260, 390)
-    local sidebarWidth = windowWidth < 440 and 112 or 128
-    local cardWidth = windowWidth - sidebarWidth - 18
-
-    local gui = new("ScreenGui", {
-        Name = "AGNMenu",
-        ResetOnSpawn = false,
-        IgnoreGuiInset = true,
-        DisplayOrder = 100000,
-        ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-    }, playerGui)
-    UI.Gui = gui
-
-    -- Notificações
-    local toastHost = new("Frame", {
-        Name = "Avisos",
-        AnchorPoint = Vector2.new(0.5, 0),
-        Position = UDim2.new(0.5, 0, 0, 16),
-        Size = UDim2.fromOffset(290, 170),
-        BackgroundTransparency = 1,
-        ZIndex = 50,
-    }, gui)
-    new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, toastHost)
-    local toastQueue = {}
-    local toastOrder = 0
-
-    notify = function(title, body, color)
-        if not (toastHost and toastHost.Parent) then
-            return
-        end
-        while #toastQueue >= 3 do
-            local old = table.remove(toastQueue, 1)
-            if old.Parent then
-                old:Destroy()
-            end
-        end
-        toastOrder += 1
-        local card = new("CanvasGroup", {
-            Size = UDim2.new(1, 0, 0, 46),
-            BackgroundColor3 = Theme.Card,
-            BorderSizePixel = 0,
-            GroupTransparency = 1,
-            LayoutOrder = toastOrder,
-        }, toastHost)
-        corner(card, 10)
-        stroke(card, color or Theme.Accent, 1.2, 0.35)
-        local bar = new("Frame", {
-            Position = UDim2.new(0, 8, 0, 8),
-            Size = UDim2.new(0, 3, 1, -16),
-            BackgroundColor3 = color or Theme.Accent,
-            BorderSizePixel = 0,
-        }, card)
-        corner(bar, 2)
-        label(card, title, 13, Theme.Text, Enum.Font.GothamBold, {
-            Position = UDim2.new(0, 20, 0, 6), Size = UDim2.new(1, -28, 0, 18),
-        })
-        label(card, body, 11, Theme.Dim, Enum.Font.Gotham, {
-            Position = UDim2.new(0, 20, 0, 24), Size = UDim2.new(1, -28, 0, 16), TextTruncate = Enum.TextTruncate.AtEnd,
-        })
-        toastQueue[#toastQueue + 1] = card
-        tween(card, 0.2, { GroupTransparency = 0 })
-        task.delay(2.4, function()
-            if card.Parent then
-                tween(card, 0.25, { GroupTransparency = 1 })
-            end
-        end)
-        task.delay(2.7, function()
-            local index = table.find(toastQueue, card)
-            if index then
-                table.remove(toastQueue, index)
-            end
-            if card.Parent then
-                card:Destroy()
-            end
-        end)
-    end
-
-    -- Orbe flutuante
-    local orb = new("TextButton", {
-        Name = "Orbe",
-        AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.new(0, 36, 0.8, 0),
-        Size = UDim2.fromOffset(52, 52),
-        BackgroundColor3 = Theme.White,
-        AutoButtonColor = false,
-        Text = "AGN",
-        TextSize = 15,
-        Font = Enum.Font.GothamBlack,
-        TextColor3 = Theme.White,
-        BorderSizePixel = 0,
-    }, gui)
-    corner(orb, 26)
-    gradient(orb, 45)
-    local orbStroke = stroke(orb, Theme.White, 2, 0.55)
-    TweenService:Create(orbStroke, TweenInfo.new(1.6, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
-        { Transparency = 0.9, Thickness = 4 }):Play()
-    local orbDrag = makeDraggable(orb, orb)
-
-    -- Janela
-    local window = new("CanvasGroup", {
-        Name = "Janela",
-        AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.new(0.5, 0, 0.5, 0),
-        Size = UDim2.fromOffset(windowWidth, windowHeight),
-        BackgroundColor3 = Theme.Bg,
-        BorderSizePixel = 0,
-        GroupTransparency = 1,
-        Visible = false,
-    }, gui)
-    corner(window, 14)
-    stroke(window, Theme.Border, 1.2, 0.2)
-    local windowScale = new("UIScale", { Scale = 0.94 }, window)
-
-    local header = new("Frame", {
-        Size = UDim2.new(1, 0, 0, 48),
-        BackgroundColor3 = Theme.Panel,
-        BorderSizePixel = 0,
-    }, window)
-    makeDraggable(header, window)
-
-    local logo = new("Frame", {
-        Position = UDim2.new(0, 12, 0.5, -16),
-        Size = UDim2.fromOffset(32, 32),
-        BackgroundColor3 = Theme.White,
-        BorderSizePixel = 0,
-    }, header)
-    corner(logo, 9)
-    gradient(logo, 45)
-    label(logo, "A", 18, Theme.White, Enum.Font.GothamBlack, {
-        Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center,
-    })
-    label(header, "AGN MENU", 15, Theme.Text, Enum.Font.GothamBold, {
-        Position = UDim2.new(0, 54, 0, 8), Size = UDim2.new(1, -110, 0, 18),
-    })
-    label(header, "Assistente de Sinuca  •  v8.1", 10, Theme.Dim, Enum.Font.Gotham, {
-        Position = UDim2.new(0, 54, 0, 26), Size = UDim2.new(1, -110, 0, 14),
-    })
-
-    local closeButton = new("TextButton", {
-        AnchorPoint = Vector2.new(1, 0.5),
-        Position = UDim2.new(1, -12, 0.5, 0),
-        Size = UDim2.fromOffset(28, 28),
-        BackgroundColor3 = Theme.Card,
-        AutoButtonColor = false,
-        Text = "✕",
-        TextSize = 12,
-        Font = Enum.Font.GothamBold,
-        TextColor3 = Theme.Dim,
-        BorderSizePixel = 0,
-    }, header)
-    corner(closeButton, 8)
-
-    local headerLine = new("Frame", {
-        AnchorPoint = Vector2.new(0, 1),
-        Position = UDim2.new(0, 0, 1, 0),
-        Size = UDim2.new(1, 0, 0, 2),
-        BackgroundColor3 = Theme.White,
-        BorderSizePixel = 0,
-    }, header)
-    gradient(headerLine, 0)
-
-    -- Shimmer: um único tween contínuo, sem atualizações por quadro
-    local shimmer = new("Frame", {
-        Size = UDim2.fromScale(1, 1),
-        BackgroundColor3 = Theme.White,
-        BorderSizePixel = 0,
-        Active = false,
-        ZIndex = 5,
-    }, header)
-    local shimmerGradient = new("UIGradient", {
-        Transparency = NumberSequence.new({
-            NumberSequenceKeypoint.new(0, 1),
-            NumberSequenceKeypoint.new(0.38, 1),
-            NumberSequenceKeypoint.new(0.5, 0.9),
-            NumberSequenceKeypoint.new(0.62, 1),
-            NumberSequenceKeypoint.new(1, 1),
-        }),
-        Rotation = 20,
-        Offset = Vector2.new(-1, 0),
-    }, shimmer)
-    local shimmerTween = TweenService:Create(shimmerGradient,
-        TweenInfo.new(2.4, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1, false, 1.6),
-        { Offset = Vector2.new(1, 0) })
-
-    local body = new("Frame", {
-        Position = UDim2.new(0, 0, 0, 48),
-        Size = UDim2.new(1, 0, 1, -48),
-        BackgroundTransparency = 1,
-    }, window)
-
-    local sidebar = new("Frame", {
-        Size = UDim2.new(0, sidebarWidth, 1, 0),
-        BackgroundColor3 = Theme.Panel,
-        BorderSizePixel = 0,
-    }, body)
-
-    local tabList = new("Frame", {
-        Size = UDim2.new(1, 0, 1, -50),
-        BackgroundTransparency = 1,
-    }, sidebar)
-    new("UIPadding", {
-        PaddingTop = UDim.new(0, 10), PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8),
-    }, tabList)
-    new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, tabList)
-    label(tabList, "MENU", 9, Theme.Dim, Enum.Font.GothamBold, {
-        Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 0,
-        Text = "  MENU",
-    })
-
-    local footer = new("Frame", {
-        AnchorPoint = Vector2.new(0, 1),
-        Position = UDim2.new(0, 8, 1, -8),
-        Size = UDim2.new(1, -16, 0, 36),
-        BackgroundColor3 = Theme.Card,
-        BorderSizePixel = 0,
-    }, sidebar)
-    corner(footer, 9)
-    stroke(footer, Theme.Border, 1, 0.6)
-    label(footer, "AGN MENU", 10, Theme.Text, Enum.Font.GothamBold, {
-        Position = UDim2.new(0, 10, 0, 4), Size = UDim2.new(1, -12, 0, 14),
-    })
-    label(footer, "por doinieate", 9, Theme.Dim, Enum.Font.Gotham, {
-        Position = UDim2.new(0, 10, 0, 19), Size = UDim2.new(1, -12, 0, 12),
-    })
-
-    local content = new("Frame", {
-        Position = UDim2.new(0, sidebarWidth, 0, 0),
-        Size = UDim2.new(1, -sidebarWidth, 1, 0),
-        BackgroundTransparency = 1,
-    }, body)
-
-    -- Faixa de status
-    local statusBar = new("Frame", {
-        Position = UDim2.new(0, 8, 0, 8),
-        Size = UDim2.new(1, -16, 0, 26),
-        BackgroundTransparency = 1,
-    }, content)
-    new("UIListLayout", {
-        FillDirection = Enum.FillDirection.Horizontal,
-        Padding = UDim.new(0, 6),
-        SortOrder = Enum.SortOrder.LayoutOrder,
-    }, statusBar)
-    local function makeChip(order)
-        local chip = new("Frame", {
-            Size = UDim2.new(0.333, -4, 1, 0),
-            BackgroundColor3 = Theme.Card,
-            BorderSizePixel = 0,
-            LayoutOrder = order,
-        }, statusBar)
-        corner(chip, 8)
-        stroke(chip, Theme.Border, 1, 0.55)
-        return label(chip, "—", 10, Theme.Dim, Enum.Font.GothamBold, {
-            Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center,
-        })
-    end
-    local chipTurn, chipGroup, chipBalls = makeChip(1), makeChip(2), makeChip(3)
-
-    local tabs = {}
-    local tabOrder = 0
-
-    local function selectTab(tab)
-        for _, other in ipairs(tabs) do
-            local active = other == tab
-            other.page.Visible = active
-            tween(other.button, 0.15, { BackgroundTransparency = active and 0.84 or 1 })
-            tween(other.nameLabel, 0.15, { TextColor3 = active and Theme.Text or Theme.Dim })
-            other.indicator.Visible = active
-        end
-    end
-
-    local function iconTile(parent, icon)
-        local tile = new("Frame", {
-            AnchorPoint = Vector2.new(0, 0.5),
-            Position = UDim2.new(0, 10, 0.5, 0),
-            Size = UDim2.fromOffset(30, 30),
-            BackgroundColor3 = Theme.Accent,
-            BackgroundTransparency = 0.86,
-            BorderSizePixel = 0,
-        }, parent)
-        corner(tile, 8)
-        label(tile, icon, 15, Theme.Text, Enum.Font.GothamBold, {
-            Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center,
-        })
-        return tile
-    end
-
-    local function createTab(name, icon)
-        tabOrder += 1
-        local tab = {}
-
-        local button = new("TextButton", {
-            Size = UDim2.new(1, 0, 0, 36),
-            BackgroundColor3 = Theme.Accent,
-            BackgroundTransparency = 1,
-            AutoButtonColor = false,
-            Text = "",
-            BorderSizePixel = 0,
-            LayoutOrder = tabOrder,
-        }, tabList)
-        corner(button, 9)
-        label(button, icon, 15, Theme.Text, Enum.Font.GothamBold, {
-            Position = UDim2.new(0, 8, 0, 0), Size = UDim2.new(0, 22, 1, 0),
-            TextXAlignment = Enum.TextXAlignment.Center,
-        })
-        local nameLabel = label(button, name, 11, Theme.Dim, Enum.Font.GothamBold, {
-            Position = UDim2.new(0, 34, 0, 0), Size = UDim2.new(1, -38, 1, 0),
-            TextTruncate = Enum.TextTruncate.AtEnd,
-        })
-        local indicator = new("Frame", {
-            AnchorPoint = Vector2.new(0, 0.5),
-            Position = UDim2.new(0, -8, 0.5, 0),
-            Size = UDim2.fromOffset(3, 18),
-            BackgroundColor3 = Theme.Accent,
-            BorderSizePixel = 0,
-            Visible = false,
-        }, button)
-        corner(indicator, 2)
-
-        local page = new("ScrollingFrame", {
-            Position = UDim2.new(0, 0, 0, 40),
-            Size = UDim2.new(1, 0, 1, -40),
-            BackgroundTransparency = 1,
-            BorderSizePixel = 0,
-            ScrollBarThickness = 3,
-            ScrollBarImageColor3 = Theme.Accent,
-            CanvasSize = UDim2.new(),
-            AutomaticCanvasSize = Enum.AutomaticSize.Y,
-            Visible = false,
-        }, content)
-        new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, page)
-        new("UIPadding", {
-            PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 10),
-            PaddingTop = UDim.new(0, 2), PaddingBottom = UDim.new(0, 12),
-        }, page)
-
-        tab.button, tab.page, tab.indicator, tab.nameLabel = button, page, indicator, nameLabel
-        local order = 0
-        local function nextOrder()
-            order += 1
-            return order
-        end
-
-        local function baseCard(height)
-            local card = new("Frame", {
-                Size = UDim2.new(1, 0, 0, height), BackgroundColor3 = Theme.Card,
-                BorderSizePixel = 0, LayoutOrder = nextOrder(),
-            }, page)
-            corner(card, 11)
-            stroke(card, Theme.Border, 1, 0.6)
-            return card
-        end
-
-        function tab.section(text)
-            local holder = new("Frame", {
-                Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1, LayoutOrder = nextOrder(),
-            }, page)
-            label(holder, string.upper(text), 10, Theme.Accent, Enum.Font.GothamBold, {
-                Position = UDim2.new(0, 2, 0, 6), Size = UDim2.new(1, -4, 0, 14),
-            })
-        end
-
-        function tab.paragraph(icon, text)
-            local textWidth = cardWidth - 50 - 12
-            local textHeight = measure(text, 11, textWidth)
-            local card = baseCard(math.max(54, textHeight + 24))
-            iconTile(card, icon)
-            label(card, text, 11, Theme.Dim, Enum.Font.Gotham, {
-                Position = UDim2.new(0, 50, 0, 12), Size = UDim2.new(0, textWidth, 0, textHeight),
-                TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top,
-            })
-        end
-
-        function tab.toggle(icon, title, description, initial, callback)
-            local textWidth = cardWidth - 50 - 66
-            local descHeight = measure(description, 10, textWidth)
-            local card = baseCard(math.max(54, 10 + 16 + 2 + descHeight + 10))
-            iconTile(card, icon)
-            label(card, title, 12, Theme.Text, Enum.Font.GothamBold, {
-                Position = UDim2.new(0, 50, 0, 10), Size = UDim2.new(0, textWidth, 0, 16),
-            })
-            label(card, description, 10, Theme.Dim, Enum.Font.Gotham, {
-                Position = UDim2.new(0, 50, 0, 28), Size = UDim2.new(0, textWidth, 0, descHeight),
-                TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top,
-            })
-            local state = initial
-            local track = new("Frame", {
-                AnchorPoint = Vector2.new(1, 0.5),
-                Position = UDim2.new(1, -12, 0.5, 0),
-                Size = UDim2.fromOffset(44, 22),
-                BackgroundColor3 = state and Theme.Accent or Theme.CardHover,
-                BorderSizePixel = 0,
-            }, card)
-            corner(track, 11)
-            local knob = new("Frame", {
-                AnchorPoint = Vector2.new(0.5, 0.5),
-                Position = state and UDim2.new(1, -12, 0.5, 0) or UDim2.new(0, 12, 0.5, 0),
-                Size = UDim2.fromOffset(16, 16),
-                BackgroundColor3 = Theme.White,
-                BorderSizePixel = 0,
-            }, track)
-            corner(knob, 8)
-            local hit = new("TextButton", {
-                Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "", ZIndex = 3,
-            }, card)
-            connect(hit.Activated, function()
-                state = not state
-                tween(track, 0.18, { BackgroundColor3 = state and Theme.Accent or Theme.CardHover })
-                tween(knob, 0.2, {
-                    Position = state and UDim2.new(1, -12, 0.5, 0) or UDim2.new(0, 12, 0.5, 0),
-                }, Enum.EasingStyle.Back)
-                callback(state)
-            end)
-        end
-
-        function tab.slider(icon, title, description, minValue, maxValue, initial, decimals, suffix, callback)
-            local textWidth = cardWidth - 50 - 14
-            local descHeight = measure(description, 10, textWidth)
-            local card = baseCard(descHeight + 58)
-            iconTile(card, icon)
-            local factor = 10 ^ (decimals or 0)
-            local function format(value)
-                return tostring(math.floor(value * factor + 0.5) / factor) .. (suffix or "")
-            end
-            label(card, title, 12, Theme.Text, Enum.Font.GothamBold, {
-                Position = UDim2.new(0, 50, 0, 10), Size = UDim2.new(0, textWidth - 70, 0, 16),
-            })
-            local valueLabel = label(card, format(initial), 12, Theme.Accent, Enum.Font.GothamBold, {
-                AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 10),
-                Size = UDim2.new(0, 70, 0, 16), TextXAlignment = Enum.TextXAlignment.Right,
-            })
-            label(card, description, 10, Theme.Dim, Enum.Font.Gotham, {
-                Position = UDim2.new(0, 50, 0, 28), Size = UDim2.new(0, textWidth, 0, descHeight),
-                TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top,
-            })
-            local trackY = 28 + descHeight + 10
-            local track = new("Frame", {
-                Position = UDim2.new(0, 50, 0, trackY), Size = UDim2.new(1, -64, 0, 6),
-                BackgroundColor3 = Theme.CardHover, BorderSizePixel = 0,
-            }, card)
-            corner(track, 3)
-            local ratio = math.clamp((initial - minValue) / (maxValue - minValue), 0, 1)
-            local fill = new("Frame", {
-                Size = UDim2.new(ratio, 0, 1, 0), BackgroundColor3 = Theme.Accent, BorderSizePixel = 0,
-            }, track)
-            corner(fill, 3)
-            gradient(fill, 0)
-            local knob = new("Frame", {
-                AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(ratio, 0, 0.5, 0),
-                Size = UDim2.fromOffset(14, 14), BackgroundColor3 = Theme.White, BorderSizePixel = 0,
-            }, track)
-            corner(knob, 7)
-
-            local function setFromX(x)
-                local r = math.clamp((x - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
-                local value = minValue + (maxValue - minValue) * r
-                fill.Size = UDim2.new(r, 0, 1, 0)
-                knob.Position = UDim2.new(r, 0, 0.5, 0)
-                valueLabel.Text = format(value)
-                callback(value)
-            end
-
-            local hit = new("TextButton", {
-                Position = UDim2.new(0, 40, 0, trackY - 12), Size = UDim2.new(1, -48, 0, 30),
-                BackgroundTransparency = 1, Text = "",
-            }, card)
-            connect(hit.InputBegan, function(input)
-                if not isPointer(input) then
-                    return
-                end
-                page.ScrollingEnabled = false
-                setFromX(input.Position.X)
-                activeDrag = {
-                    move = function(pos) setFromX(pos.X) end,
-                    finish = function() page.ScrollingEnabled = true end,
-                }
-            end)
-        end
-
-        function tab.dropdown(icon, title, description, options, initial, callback)
-            local textWidth = cardWidth - 50 - 122
-            local descHeight = measure(description, 10, textWidth)
-            local collapsed = math.max(54, 10 + 16 + 2 + descHeight + 10)
-            local expanded = collapsed + #options * 32 + 10
-            local card = baseCard(collapsed)
-            card.ClipsDescendants = true
-            iconTile(card, icon).Position = UDim2.new(0, 10, 0, collapsed / 2)
-            label(card, title, 12, Theme.Text, Enum.Font.GothamBold, {
-                Position = UDim2.new(0, 50, 0, 10), Size = UDim2.new(0, textWidth, 0, 16),
-            })
-            label(card, description, 10, Theme.Dim, Enum.Font.Gotham, {
-                Position = UDim2.new(0, 50, 0, 28), Size = UDim2.new(0, textWidth, 0, descHeight),
-                TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top,
-            })
-            local valueLabel = label(card, "", 11, Theme.Accent, Enum.Font.GothamBold, {
-                AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0, collapsed / 2),
-                Size = UDim2.new(0, 112, 0, 18), TextXAlignment = Enum.TextXAlignment.Right,
-                TextTruncate = Enum.TextTruncate.AtEnd,
-            })
-            local head = new("TextButton", {
-                Size = UDim2.new(1, 0, 0, collapsed), BackgroundTransparency = 1, Text = "", ZIndex = 3,
-            }, card)
-            local list = new("Frame", {
-                Position = UDim2.new(0, 8, 0, collapsed), Size = UDim2.new(1, -16, 0, #options * 32),
-                BackgroundTransparency = 1,
-            }, card)
-            new("UIListLayout", { Padding = UDim.new(0, 2) }, list)
-
-            local optionButtons = {}
-            local open = false
-            local function setValue(value)
-                for _, entry in ipairs(optionButtons) do
-                    local active = entry.value == value
-                    entry.button.BackgroundColor3 = active and Theme.Accent or Theme.CardHover
-                    entry.button.TextColor3 = active and Theme.White or Theme.Text
-                    if active then
-                        valueLabel.Text = entry.text .. "  ▾"
-                    end
-                end
-            end
-            for _, option in ipairs(options) do
-                local optionButton = new("TextButton", {
-                    Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = Theme.CardHover,
-                    AutoButtonColor = false, Text = option[1], TextSize = 11, Font = Enum.Font.GothamBold,
-                    TextColor3 = Theme.Text, BorderSizePixel = 0,
-                }, list)
-                corner(optionButton, 7)
-                optionButtons[#optionButtons + 1] = { value = option[2], text = option[1], button = optionButton }
-                connect(optionButton.Activated, function()
-                    setValue(option[2])
-                    open = false
-                    tween(card, 0.18, { Size = UDim2.new(1, 0, 0, collapsed) })
-                    callback(option[2])
-                end)
-            end
-            setValue(initial)
-            connect(head.Activated, function()
-                open = not open
-                tween(card, 0.2, { Size = UDim2.new(1, 0, 0, open and expanded or collapsed) })
-            end)
-        end
-
-        function tab.buttons(definitions)
-            local row = new("Frame", {
-                Size = UDim2.new(1, 0, 0, 40), BackgroundTransparency = 1, LayoutOrder = nextOrder(),
-            }, page)
-            new("UIListLayout", {
-                FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6),
-                SortOrder = Enum.SortOrder.LayoutOrder,
-            }, row)
-            local count = #definitions
-            for index, definition in ipairs(definitions) do
-                local primary = definition.primary
-                local button = new("TextButton", {
-                    Size = UDim2.new(1 / count, -((count - 1) * 6) / count, 1, 0),
-                    BackgroundColor3 = primary and Theme.White or Theme.Card,
-                    AutoButtonColor = false,
-                    Text = definition.text,
-                    TextSize = 11,
-                    Font = Enum.Font.GothamBold,
-                    TextColor3 = definition.color or Theme.White,
-                    TextWrapped = true,
-                    BorderSizePixel = 0,
-                    LayoutOrder = index,
-                }, row)
-                corner(button, 11)
-                if primary then
-                    gradient(button, 20)
-                else
-                    stroke(button, Theme.Border, 1, 0.4)
-                end
-                connect(button.Activated, function()
-                    tween(button, 0.08, { BackgroundTransparency = 0.25 })
-                    task.delay(0.1, function()
-                        if button.Parent then
-                            tween(button, 0.15, { BackgroundTransparency = 0 })
+        -- reserva: procura o maior quadro com a proporção da janela dentro da interface da WindUI
+        local found, bestArea = nil, 0
+        pcall(function()
+            local root = (gethui and gethui()) or game:GetService("CoreGui")
+            for _, screen in ipairs(root:GetChildren()) do
+                if screen:IsA("ScreenGui") and screen.Name:lower():find("windui") then
+                    for _, d in ipairs(screen:GetDescendants()) do
+                        if d:IsA("Frame") then
+                            local s = d.AbsoluteSize
+                            if s.X >= 300 and s.Y > 0 and math.abs(s.X / s.Y - 580 / 430) < 0.03
+                                and s.X * s.Y > bestArea then
+                                found, bestArea = d, s.X * s.Y
+                            end
                         end
-                    end)
-                    definition.callback()
-                end)
-            end
-        end
-
-        connect(button.Activated, function() selectTab(tab) end)
-        tabs[#tabs + 1] = tab
-        return tab
-    end
-
-    -- Abrir / fechar
-    local windowOpen = false
-    local closeToken = 0
-    UI.isOpen = function() return windowOpen end
-    UI.setOpen = function(open)
-        windowOpen = open
-        closeToken += 1
-        local token = closeToken
-        if open then
-            window.Visible = true
-            tween(window, 0.25, { GroupTransparency = 0 }, Enum.EasingStyle.Quart)
-            tween(windowScale, 0.25, { Scale = 1 }, Enum.EasingStyle.Quart)
-            shimmerTween:Play()
-        else
-            tween(window, 0.2, { GroupTransparency = 1 }, Enum.EasingStyle.Quart)
-            tween(windowScale, 0.2, { Scale = 0.94 }, Enum.EasingStyle.Quart)
-            shimmerTween:Pause()
-            task.delay(0.22, function()
-                if closeToken == token and window.Parent then
-                    window.Visible = false
+                    end
                 end
-            end)
-        end
+            end
+        end)
+        return found
     end
-    connect(closeButton.Activated, function() UI.setOpen(false) end)
-    connect(orb.Activated, function()
-        if orbDrag.moved then
+
+    local function fxObject(class, props, parent)
+        local object = Instance.new(class)
+        for key, value in pairs(props) do
+            object[key] = value
+        end
+        if object:IsA("GuiObject") then
+            object.ZIndex = 61
+        end
+        object.Parent = parent
+        return object
+    end
+
+    local function fxSweep(container, gen, color, peak, duration, gap, width, startDelay)
+        local bar = fxObject("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Size = UDim2.new(0, width, 1.8, 0),
+            Position = UDim2.fromScale(-0.3, 0.5),
+            Rotation = 18,
+            BackgroundColor3 = color,
+            BorderSizePixel = 0,
+        }, container)
+        fxObject("UIGradient", {
+            Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 1),
+                NumberSequenceKeypoint.new(0.5, peak),
+                NumberSequenceKeypoint.new(1, 1),
+            }),
+        }, bar)
+        task.spawn(function()
+            task.wait(startDelay or 0)
+            while FX.gen == gen and alive do
+                bar.Position = UDim2.fromScale(-0.3, 0.5)
+                TweenService:Create(bar, TweenInfo.new(duration, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut),
+                    { Position = UDim2.fromScale(1.3, 0.5) }):Play()
+                task.wait(duration + gap)
+            end
+        end)
+    end
+
+    local function buildFX()
+        FX.gen += 1
+        if FX.cont then
+            pcall(function() FX.cont:Destroy() end)
+            FX.cont = nil
+        end
+        if not Config.Shimmer or not windowOpen or not alive then
             return
         end
-        UI.setOpen(not windowOpen)
-    end)
+        local host = findHost()
+        if not host then
+            return
+        end
+        local container = Instance.new("Frame")
+        container.Name = "AGN_Shimmer"
+        container.BackgroundTransparency = 1
+        container.BorderSizePixel = 0
+        container.Size = UDim2.fromScale(1, 1)
+        container.ClipsDescendants = true
+        container.ZIndex = 60
+        pcall(function() container.Interactable = false end)
+        local round = Instance.new("UICorner")
+        round.CornerRadius = UDim.new(0, 16)
+        round.Parent = container
+        container.Parent = host
+        FX.cont = container
 
-    ----------------------------------------------------------------------
-    -- Abas e funções
-    ----------------------------------------------------------------------
-    local aimTab = createTab("Mira", "🎯")
-    aimTab.section("O que jogar")
-    aimTab.dropdown("🎱", "Grupo alvo", "Escolha lisas ou listradas. Em Automático, o menu descobre pelo jogo.", {
-        { "Automático", "Auto" },
-        { "Lisas (1-7)", "Solid" },
-        { "Listradas (9-15)", "Stripe" },
-    }, Config.GroupOverride, function(value)
-        Config.GroupOverride = value
-        Solver.request(true)
-    end)
-    aimTab.dropdown("🌀", "Efeito na bola", "Onde a tacada toca a branca. Muda o giro depois do choque.", {
-        { "Centro", "Center" },
-        { "Topo (seguir)", "Follow" },
-        { "Baixo (puxar)", "Draw" },
-        { "Esquerda", "Left" },
-        { "Direita", "Right" },
-    }, Config.SpinPreset, function(value) Actions.setSpin(value) end)
+        local gen = FX.gen
+        fxSweep(container, gen, Color3.fromRGB(255, 255, 255), 0.92, 3.0, 4.0, 120, 0.5)
+        fxSweep(container, gen, hex("#7f9bff"), 0.94, 3.6, 6.0, 70, 3.0)
 
-    aimTab.section("Linhas na mesa")
-    aimTab.toggle("📐", "Guias de mira", "Desenha o caminho previsto da branca e da bola que ela atinge.", Config.GodGuides,
+        -- borda com brilho que gira devagar
+        local border = fxObject("Frame", {
+            BackgroundTransparency = 1,
+            Size = UDim2.new(1, -2, 1, -2),
+            Position = UDim2.fromOffset(1, 1),
+        }, container)
+        fxObject("UICorner", { CornerRadius = UDim.new(0, 15) }, border)
+        local line = fxObject("UIStroke", {
+            Thickness = 1.5, Color = Color3.new(1, 1, 1), Transparency = 0.45,
+            ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+        }, border)
+        local spin = fxObject("UIGradient", {
+            Color = ColorSequence.new({
+                ColorSequenceKeypoint.new(0, hex("#10131c")),
+                ColorSequenceKeypoint.new(0.35, hex("#6d8bff")),
+                ColorSequenceKeypoint.new(0.5, hex("#e9ecf5")),
+                ColorSequenceKeypoint.new(0.65, hex("#6d8bff")),
+                ColorSequenceKeypoint.new(1, hex("#10131c")),
+            }),
+        }, line)
+        TweenService:Create(spin, TweenInfo.new(9, Enum.EasingStyle.Linear, Enum.EasingDirection.InOut, -1),
+            { Rotation = 360 }):Play()
+    end
+
+    pcall(function() Window:OnOpen(function() windowOpen = true; buildFX() end) end)
+    pcall(function() Window:OnClose(function()
+        windowOpen = false
+        FX.gen += 1
+        if FX.cont then
+            pcall(function() FX.cont:Destroy() end)
+            FX.cont = nil
+        end
+    end) end)
+
+    local function T(title, icon) return Window:Tab({ Title = title, Icon = icon }) end
+    local function toggle(tab, title, desc, default, callback)
+        return tab:Toggle({ Title = title, Desc = desc, Default = default, Value = default, Callback = callback })
+    end
+    local function slider(tab, title, desc, minValue, maxValue, default, step, callback)
+        return tab:Slider({
+            Title = title, Desc = desc, Step = step,
+            Value = { Min = minValue, Max = maxValue, Default = default },
+            Callback = callback,
+        })
+    end
+    local function dropdown(tab, title, desc, values, default, callback)
+        return tab:Dropdown({ Title = title, Desc = desc, Values = values, Value = default, Callback = callback })
+    end
+    local function lineChanged() Config.LineVersion += 1 end
+
+    ---------------------------------------------------------------- Mira
+    local tabAim = T("Mira", "crosshair")
+    local statusPara = tabAim:Paragraph({ Title = "Partida", Desc = "Aguardando partida..." })
+
+    tabAim:Section({ Title = "O que jogar" })
+    local GROUPS = { ["Automático"] = "Auto", ["Lisas (1-7)"] = "Solid", ["Listradas (9-15)"] = "Stripe" }
+    dropdown(tabAim, "Grupo alvo", "Em Automático o menu descobre pelo jogo.",
+        { "Automático", "Lisas (1-7)", "Listradas (9-15)" }, "Automático", function(value)
+            Config.GroupOverride = GROUPS[value] or "Auto"
+            Solver.request(true)
+        end)
+    local SPINS = {
+        ["Centro"] = "Center", ["Topo (seguir)"] = "Follow", ["Baixo (puxar)"] = "Draw",
+        ["Esquerda"] = "Left", ["Direita"] = "Right",
+    }
+    dropdown(tabAim, "Efeito na bola", "Onde a tacada toca a branca.",
+        { "Centro", "Topo (seguir)", "Baixo (puxar)", "Esquerda", "Direita" }, "Centro", function(value)
+            Actions.setSpin(SPINS[value] or "Center")
+        end)
+
+    tabAim:Section({ Title = "Ajuda para mirar" })
+    toggle(tabAim, "Guias de mira", "Desenha o caminho previsto da branca e da bola atingida.", Config.GodGuides,
         function(on) Config.GodGuides = on end)
-    aimTab.toggle("🔁", "Linhas longas", "Prolonga o traçado mostrando os rebotes nas tabelas.", Config.LongLines,
-        function(on) Config.LongLines = on end)
-    aimTab.slider("📏", "Comprimento das linhas", "Até onde o traçado é desenhado.", 60, 400, Config.LineLength, 0, " pol",
-        function(v) Config.LineLength = v end)
-
-    aimTab.section("Ajuda para mirar")
-    aimTab.toggle("🧲", "Assistência de mira", "Quando você mira perto da melhor tacada, a mira desliza até ela.", Config.AimAssist,
+    toggle(tabAim, "Assistência de mira", "Perto da melhor tacada, a mira desliza até ela.", Config.AimAssist,
         function(on)
             Config.AimAssist = on
             if not on then
                 Actions.releaseAim()
             end
         end)
-    aimTab.toggle("📌", "Mira fixa", "A mira acompanha sozinha a melhor tacada, deslizando até a bola.", Config.StickyAim,
+    toggle(tabAim, "Mira fixa", "A mira acompanha sozinha a melhor tacada.", Config.StickyAim,
         function(on)
             Config.StickyAim = on
             if on then
@@ -2426,104 +2070,188 @@ local function main()
                 Actions.releaseAim()
             end
         end)
-    aimTab.buttons({
-        { text = "🎯  Mirar na melhor bola", callback = function() task.spawn(Actions.snapAim) end },
-        {
-            text = "⚡  Jogar melhor tacada", primary = true,
-            callback = function()
-                task.spawn(function()
-                    local ok, reason = Actions.shootBest()
-                    if not ok then
-                        notify("Falha na tacada", reason or "Erro desconhecido", Theme.Bad)
-                    end
-                end)
-            end,
-        },
+    tabAim:Button({ Title = "Mirar na melhor bola", Callback = function() task.spawn(Actions.snapAim) end })
+    tabAim:Button({
+        Title = "Jogar melhor tacada",
+        Desc = "Mira, assenta, carrega a força e taca",
+        Callback = function()
+            task.spawn(function()
+                local ok, reason = Actions.shootBest()
+                if not ok then
+                    notify("Falha na tacada", reason or "Erro desconhecido")
+                end
+            end)
+        end,
     })
 
-    local autoTab = createTab("Automático", "🤖")
-    autoTab.section("Jogo automático")
-    autoTab.toggle("🤖", "Jogar sozinho", "Na sua vez, escolhe a melhor tacada, desliza a mira até a bola e joga.", Config.AutoPlay,
+    -------------------------------------------------------------- Linhas
+    local tabLines = T("Linhas", "ruler")
+    tabLines:Section({ Title = "Quais linhas mostrar" })
+    toggle(tabLines, "Linha da branca", "Da bola branca até o ponto de contato.", Config.ShowCueLine,
+        function(on) Config.ShowCueLine = on end)
+    toggle(tabLines, "Linha da bola atingida", "Direção que a bola alvo vai tomar.", Config.ShowTargetLine,
+        function(on) Config.ShowTargetLine = on end)
+    toggle(tabLines, "Linha de desvio da branca", "Para onde a branca segue depois do choque.", Config.ShowDeflect,
+        function(on) Config.ShowDeflect = on end)
+    toggle(tabLines, "Círculo do ponto de contato", "Anel onde a branca encosta na bola.", Config.ShowGhostRing,
+        function(on) Config.ShowGhostRing = on end)
+    toggle(tabLines, "Bolinhas ao longo da linha", "Marcações ao longo do traçado longo.", Config.ShowGhostDots,
+        function(on) Config.ShowGhostDots = on end)
+    toggle(tabLines, "Linhas longas com rebote", "Prolonga o traçado mostrando as tabelas.", Config.LongLines,
+        function(on) Config.LongLines = on end)
+    slider(tabLines, "Comprimento das linhas", "Até onde o traçado é desenhado (polegadas).", 60, 400,
+        Config.LineLength, 5, function(v) Config.LineLength = math.floor(v) end)
+
+    tabLines:Section({ Title = "Quais bolas recebem linha" })
+    dropdown(tabLines, "Filtro de bolas", "Aplica-se às linhas, desvio e rotas até a caçapa.",
+        { "Todas", "Minhas", "Inimigas", "Escolhidas" }, Config.LineFilter, function(value)
+            Config.LineFilter = value
+            lineChanged()
+        end)
+    local ballNames = {}
+    for n = 1, 15 do
+        ballNames[#ballNames + 1] = tostring(n)
+    end
+    tabLines:Dropdown({
+        Title = "Bolas escolhidas",
+        Desc = "Vale quando o filtro está em Escolhidas.",
+        Values = ballNames,
+        Value = {},
+        Multi = true,
+        AllowNone = true,
+        Callback = function(selection)
+            Config.LineBalls = {}
+            if type(selection) == "table" then
+                for _, value in pairs(selection) do
+                    local number = tonumber(value)
+                    if number then
+                        Config.LineBalls[number] = true
+                    end
+                end
+            end
+            lineChanged()
+        end,
+    })
+    toggle(tabLines, "Rotas até a caçapa", "Linha de cada bola filtrada até a melhor caçapa livre.", Config.PocketRoutes,
+        function(on) Config.PocketRoutes = on end)
+
+    tabLines:Section({ Title = "Aparência" })
+    slider(tabLines, "Espessura das linhas", "Multiplica a espessura de todos os traços.", 1, 6,
+        Config.LineThickness, 0.5, function(v) Config.LineThickness = v end)
+    slider(tabLines, "Opacidade das guias", "Mais forte ou mais discreta.", 0.1, 1,
+        Config.GuideOpacity, 0.05, function(v) Config.GuideOpacity = v end)
+    tabLines:Colorpicker({ Title = "Cor da linha da branca", Default = Theme.Cue,
+        Callback = function(color) Theme.Cue = color end })
+    tabLines:Colorpicker({ Title = "Cor da bola válida", Default = Theme.Good,
+        Callback = function(color) Theme.Good = color end })
+    tabLines:Colorpicker({ Title = "Cor da bola errada", Default = Theme.Bad,
+        Callback = function(color) Theme.Bad = color end })
+    tabLines:Colorpicker({ Title = "Cor do desvio da branca", Default = Theme.Deflect,
+        Callback = function(color) Theme.Deflect = color end })
+
+    ------------------------------------------------------------ Automático
+    local tabAuto = T("Automático", "bot")
+    tabAuto:Section({ Title = "Jogo automático" })
+    toggle(tabAuto, "Jogar sozinho", "Na sua vez: escolhe a tacada, mira com calma, assenta e taca.", Config.AutoPlay,
         function(on)
             Config.AutoPlay = on
-            notify("Jogar sozinho", on and "Ativado" or "Desativado", on and Theme.Good or Theme.Dim)
+            notify("Jogar sozinho", on and "Ativado" or "Desativado")
         end)
-    autoTab.slider("⏱", "Tempo de reação", "Pausa antes de cada jogada automática.", 0.3, 3, Config.AutoDelay, 1, " s",
-        function(v) Config.AutoDelay = v end)
-    autoTab.section("Bola na mão")
-    autoTab.toggle("📍", "Posicionar automaticamente", "Quando a bola está na mão, leva a branca ao melhor ponto.", Config.AutoPlaceBIH,
-        function(on) Config.AutoPlaceBIH = on end)
-    autoTab.buttons({
-        {
-            text = "📍  Levar a branca ao melhor ponto",
-            callback = function()
-                task.spawn(function()
-                    local ok, reason = Actions.placeBest()
-                    if not ok then
-                        notify("Posicionamento", reason or "Erro desconhecido", Theme.Warn)
-                    end
-                end)
-            end,
-        },
+    tabAuto:Section({ Title = "Ritmo da jogada" })
+    slider(tabAuto, "Tempo de reação", "Pausa antes de começar a mirar (s).", 0.3, 4,
+        Config.AutoDelay, 0.1, function(v) Config.AutoDelay = v end)
+    slider(tabAuto, "Velocidade da mira", "Menor = desliza mais devagar.", 0.4, 2,
+        Config.AimSpeed, 0.1, function(v) Config.AimSpeed = v end)
+    slider(tabAuto, "Pausa na mira", "Tempo com a mira parada no alvo antes da força (s).", 0, 4,
+        Config.AimHold, 0.1, function(v) Config.AimHold = v end)
+    slider(tabAuto, "Tempo para carregar a força", "A barra de força sobe até o valor escolhido (s).", 0, 2,
+        Config.ChargeTime, 0.05, function(v) Config.ChargeTime = v end)
+    tabAuto:Section({ Title = "Bola na mão" })
+    toggle(tabAuto, "Posicionar automaticamente", "Leva a branca ao melhor ponto quando está na mão.",
+        Config.AutoPlaceBIH, function(on) Config.AutoPlaceBIH = on end)
+    tabAuto:Button({
+        Title = "Levar a branca ao melhor ponto",
+        Callback = function()
+            task.spawn(function()
+                local ok, reason = Actions.placeBest()
+                if not ok then
+                    notify("Posicionamento", reason or "Erro desconhecido")
+                end
+            end)
+        end,
     })
-    autoTab.paragraph("💡", "Como decide: testa as tacadas mais promissoras, simula a física de cada uma em três forças e usa a melhor. Se a bola 8 não for segura, joga uma defesa. Toda mira e posicionamento automáticos deslizam até o alvo.")
+    tabAuto:Paragraph({
+        Title = "Como decide",
+        Desc = "Testa as tacadas mais promissoras, simula a física de cada uma em três forças e usa a melhor. Se a bola 8 não for segura, joga uma defesa.",
+    })
 
-    local visualTab = createTab("Visual", "👁")
-    visualTab.section("Guias")
-    visualTab.slider("◐", "Opacidade das guias", "Deixa as linhas mais fortes ou mais discretas.", 0.1, 1, Config.GuideOpacity, 2, "x",
-        function(v) Config.GuideOpacity = v end)
-    visualTab.toggle("⚫", "Marcadores de caçapa", "Círculos amarelos nas bocas da mesa.", Config.PocketMarkers,
+    ---------------------------------------------------------------- Visual
+    local tabVisual = T("Visual", "eye")
+    tabVisual:Section({ Title = "Mesa" })
+    toggle(tabVisual, "Marcadores de caçapa", "Círculos amarelos nas bocas da mesa.", Config.PocketMarkers,
         function(on) Config.PocketMarkers = on end)
-    visualTab.toggle("✨", "Destacar minhas bolas", "Anel verde nas bolas que você pode acertar agora.", Config.Highlight,
+    toggle(tabVisual, "Destacar minhas bolas", "Anel verde nas bolas que você pode acertar.", Config.Highlight,
         function(on) Config.Highlight = on end)
-    visualTab.section("Adversário")
-    visualTab.toggle("🕵", "Trajetória do oponente", "Mostra em laranja a jogada que ele está mirando.", Config.OppAim,
+    toggle(tabVisual, "Trajetória do oponente", "Mostra em laranja a jogada que ele está mirando.", Config.OppAim,
         function(on) Config.OppAim = on end)
-    visualTab.section("Legenda das cores")
-    visualTab.paragraph("🎨", "Branca: caminho da bola branca.\nVerde: bola alvo válida.\nVermelha: bola errada para você.\nRoxa: desvio da branca depois do choque.\nLaranja: mira do oponente.\nAmarela: caçapas e etiqueta de força.")
-
-    local systemTab = createTab("Sistema", "⚙")
-    systemTab.section("Atalhos de teclado")
-    systemTab.paragraph("🎮", "Shift direito: abrir ou fechar o menu\nT: mirar na melhor bola\nG: jogar a melhor tacada\nB: levar a branca ao melhor ponto")
-    systemTab.section("Gerenciar")
-    systemTab.buttons({
-        { text = "🔌  Descarregar AGN MENU", color = Theme.Bad, callback = function() _G.__AGN_POOL.Unload() end },
+    tabVisual:Section({ Title = "Menu" })
+    toggle(tabVisual, "Shimmer no menu", "Brilho animado em toda a janela.", Config.Shimmer, function(on)
+        Config.Shimmer = on
+        buildFX()
+    end)
+    tabVisual:Paragraph({
+        Title = "Legenda das cores",
+        Desc = "Branca: caminho da branca\nVerde: bola alvo válida\nVermelha: bola errada\nRoxa: desvio da branca\nLaranja: mira do oponente\nAmarela: caçapas e força sugerida",
     })
 
-    selectTab(aimTab)
-    UI.ToastHost = toastHost
+    --------------------------------------------------------------- Sistema
+    local tabSystem = T("Sistema", "settings")
+    tabSystem:Section({ Title = "Atalhos de teclado" })
+    tabSystem:Paragraph({
+        Title = "Teclas",
+        Desc = "Shift direito: abrir/fechar o menu\nT: mirar na melhor bola\nG: jogar a melhor tacada\nB: levar a branca ao melhor ponto",
+    })
+    tabSystem:Section({ Title = "Gerenciar" })
+    tabSystem:Paragraph({ Title = "AGN MENU", Desc = "por doinieate\nUI: WindUI (Footagesus)" })
+    tabSystem:Button({
+        Title = "Descarregar AGN MENU",
+        Desc = "Desliga tudo e remove a interface",
+        Callback = function() _G.__AGN_POOL.Unload() end,
+    })
 
     ----------------------------------------------------------------------
     -- Atualizações por quadro
     ----------------------------------------------------------------------
-    local statusClock = 0
+    local statusClock, statusText = 0, ""
     local function updateStatus()
         local input = Live.Input
+        local text
         if not input then
-            chipTurn.Text, chipTurn.TextColor3 = "AGUARDANDO", Theme.Dim
-            chipGroup.Text, chipGroup.TextColor3 = "—", Theme.Dim
-            chipBalls.Text = "—"
-            return
-        end
-        local myTurn = isMyTurn()
-        chipTurn.Text = myTurn and "SUA VEZ" or "ADVERSÁRIO"
-        chipTurn.TextColor3 = myTurn and Theme.Good or Theme.Warn
-        local group = getMyGroup()
-        chipGroup.Text = group == "Solid" and "LISAS" or (group == "Stripe" and "LISTRADAS" or "MESA ABERTA")
-        chipGroup.TextColor3 = group == "Solid" and Theme.Warn or (group == "Stripe" and Theme.Accent or Theme.Dim)
-        local sim = input.Simulation
-        if sim then
-            local solids, stripes = 0, 0
-            for n = 1, 15 do
-                if isActive(sim.Balls[n]) then
-                    if n < 8 then
-                        solids += 1
-                    elseif n > 8 then
-                        stripes += 1
+            text = "Aguardando partida..."
+        else
+            local myTurn = isMyTurn()
+            local group = getMyGroup()
+            local groupText = group == "Solid" and "LISAS" or (group == "Stripe" and "LISTRADAS" or "MESA ABERTA")
+            local balls = ""
+            local sim = input.Simulation
+            if sim then
+                local solids, stripes = 0, 0
+                for n = 1, 15 do
+                    if isActive(sim.Balls[n]) then
+                        if n < 8 then
+                            solids += 1
+                        elseif n > 8 then
+                            stripes += 1
+                        end
                     end
                 end
+                balls = string.format("\nBolas: ●%d  ◍%d", solids, stripes)
             end
-            chipBalls.Text = string.format("●%d  ◍%d", solids, stripes)
+            text = (myTurn and "Vez: SUA VEZ" or "Vez: ADVERSÁRIO") .. "\nGrupo: " .. groupText .. balls
+        end
+        if text ~= statusText then
+            statusText = text
+            pcall(function() statusPara:SetDesc(text) end)
         end
     end
 
@@ -2652,7 +2380,7 @@ local function main()
             local spin = (input.Hud and input.Hud.Spin) or Vector2.zero
             local result = simulate(sim, shot.Dir, shot.Power, spin, shot.Ball)
             if not result or not result.TargetPotted or result.CuePotted then
-                notify("Defesa", "Tacada da bola 8 insegura • jogando defesa", Theme.Warn)
+                notify("Defesa", "Tacada da bola 8 insegura • jogando defesa")
                 local cue = getCue(sim)
                 shot = cue and findSafety(sim, cue, spin, getTargets(sim), function() return not alive end) or nil
                 if not shot then
@@ -2661,13 +2389,8 @@ local function main()
             end
         end
 
-        Actions.glideAndWait(shot.Dir)
-        task.wait(0.12)
-        local live = Live.Input
-        if alive and live and (live.State == "Aiming" or (fromBallInHand and live.State == "BallInHand")) then
-            if Actions.fire(shot.Dir, shot.Power) then
-                Auto.cooldown = os.clock() + 1.5
-            end
+        if Config.AutoPlay and Actions.humanShot(shot, fromBallInHand) then
+            Auto.cooldown = os.clock() + 1.5
         end
         Actions.releaseAim()
     end
@@ -2741,22 +2464,20 @@ local function main()
             Solver.lastError = tostring(err)
             if not frameErrorShown then
                 frameErrorShown = true
-                notify("Erro interno", "Uma atualização falhou; o menu continua ativo", Theme.Bad)
+                notify("Erro interno", "Uma atualização falhou; o menu continua ativo")
             end
         end
     end)
 
     ----------------------------------------------------------------------
-    -- Atalhos
+    -- Atalhos (Shift direito é tratado pela própria WindUI)
     ----------------------------------------------------------------------
     connect(UserInputService.InputBegan, function(input, processed)
         if processed then
             return
         end
         local key = input.KeyCode
-        if key == Enum.KeyCode.RightShift then
-            UI.setOpen(not windowOpen)
-        elseif key == Enum.KeyCode.T then
+        if key == Enum.KeyCode.T then
             task.spawn(Actions.snapAim)
         elseif key == Enum.KeyCode.G then
             task.spawn(Actions.shootBest)
@@ -2776,17 +2497,15 @@ local function main()
         unloaded = true
         alive = false
         anim = nil
+        FX.gen += 1
         Solver.invalidate()
         Actions.releaseAim()
-        shimmerTween:Cancel()
         for _, connection in ipairs(connections) do
             connection:Disconnect()
         end
         table.clear(connections)
         uninstallHooks()
-        if gui then
-            gui:Destroy()
-        end
+        pcall(function() Window:Destroy() end)
         if Overlay.Gui then
             Overlay.Gui:Destroy()
         end
@@ -2802,7 +2521,8 @@ local function main()
         UI = UI,
     }
 
-    notify("AGN MENU", "Carregado • toque no orbe para abrir", Theme.Accent)
+    task.delay(0.8, buildFX)
+    notify("AGN MENU", "Carregado • Shift direito abre/fecha o menu")
 end
 
 local ok = xpcall(main, function(err)
