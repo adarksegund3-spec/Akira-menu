@@ -1,1362 +1,2694 @@
 --[[
-	ANGEL HUB  |  UI própria (sem library)  |  tudo client-side
-	Intro -> pílula arrastável no topo -> clique abre o menu
-	Clique num item = ele vai pro inventário (Tool). Segurou = aparece. Soltou = some.
+    AGN MENU • Sinuca
+    Versão 8.0
 ]]
-local Players = game:GetService("Players")
-local RS = game:GetService("RunService")
-local UIS = game:GetService("UserInputService")
-local TS = game:GetService("TweenService")
-local Lighting = game:GetService("Lighting")
-local Debris = game:GetService("Debris")
-local Workspace = game:GetService("Workspace")
-local lp = Players.LocalPlayer
-local cam = Workspace.CurrentCamera
-local mouse = lp:GetMouse()
-local M = Enum.Material
 
-local env = (getgenv and getgenv()) or _G
-if env.AngelHubKill then pcall(env.AngelHubKill) end
-local killers = {}
-env.AngelHubKill = function() for i = #killers, 1, -1 do pcall(killers[i]) end end
-local function onKill(f) killers[#killers + 1] = f end
-
------------------------------------------------------------------- utilidades
-local function rgb(r, g, b) return Color3.fromRGB(r, g, b) end
-local function rnd(a, b) return a + (b - a) * math.random() end
-local WHT, BLK = Color3.new(1, 1, 1), Color3.new(0.05, 0.05, 0.07)
-local function hum() return lp.Character and lp.Character:FindFirstChildOfClass("Humanoid") end
-local function hrp() return lp.Character and lp.Character:FindFirstChild("HumanoidRootPart") end
-local function tw(o, t, p, st, dr)
-	local x = TS:Create(o, TweenInfo.new(t, st or Enum.EasingStyle.Quint, dr or Enum.EasingDirection.Out), p)
-	x:Play() return x
-end
-local function new(c, p, par)
-	local o = Instance.new(c)
-	if p then for k, v in pairs(p) do o[k] = v end end
-	if par then o.Parent = par end
-	return o
-end
-local function corner(o, r) return new("UICorner", {CornerRadius = (r == "full") and UDim.new(1, 0) or UDim.new(0, r)}, o) end
-local function stroke(o, col, th, tr)
-	return new("UIStroke", {Color = col, Thickness = th or 1, Transparency = tr or 0, ApplyStrokeMode = Enum.ApplyStrokeMode.Border}, o)
-end
-local function grad(o, c0, c1, rot)
-	return new("UIGradient", {Color = ColorSequence.new(c0, c1), Rotation = rot or 0}, o)
+for _, key in ipairs({ "__AGN_POOL", "__POOLGOD" }) do
+    local old = _G[key]
+    if type(old) == "table" and type(old.Unload) == "function" then
+        pcall(old.Unload)
+    end
+    _G[key] = nil
 end
 
-local C = {bg = rgb(11, 11, 18), card = rgb(22, 22, 34), a1 = rgb(150, 100, 255), a2 = rgb(0, 224, 255),
-	txt = rgb(240, 243, 255), dim = rgb(136, 142, 170), ok = rgb(90, 255, 170)}
-
--- container de efeitos no mundo
-local junk = new("Folder", {Name = "AngelFX"}, Workspace)
-onKill(function() junk:Destroy() end)
-
-local gui = new("ScreenGui", {Name = "AngelHub", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 1000,
-	ZIndexBehavior = Enum.ZIndexBehavior.Sibling})
-do
-	if syn and syn.protect_gui then pcall(syn.protect_gui, gui) end
-	local ok = pcall(function() gui.Parent = (gethui and gethui()) or game:GetService("CoreGui") end)
-	if not ok or not gui.Parent then gui.Parent = lp:WaitForChild("PlayerGui") end
-end
-onKill(function() gui:Destroy() end)
-local blur = new("BlurEffect", {Size = 0}, Lighting)
-onKill(function() blur:Destroy() end)
-
-local toast = function() end
-
--- peça ancorada no mundo
-local function wpart(size, col, mat, o)
-	local p = Instance.new("Part")
-	p.Size, p.Color, p.Material = size, col, mat or M.SmoothPlastic
-	p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch, p.CastShadow = true, false, false, false, false
-	if o then for k, v in pairs(o) do p[k] = v end end
-	if not p.Parent then p.Parent = junk end
-	return p
-end
-local function dirCF(a, b)
-	local d = b - a
-	if d.Magnitude < 1e-4 then return CFrame.new(a) end
-	local up = math.abs(d.Unit.Y) > 0.99 and Vector3.zAxis or Vector3.yAxis
-	return CFrame.lookAt((a + b) / 2, b, up) * CFrame.Angles(0, math.pi / 2, 0)
-end
-local function triCF(a, b, c)
-	local ab, ac, bc = b - a, c - a, c - b
-	if ac:Cross(ab).Magnitude < 1e-3 then return end
-	local abd, acd, bcd = ab:Dot(ab), ac:Dot(ac), bc:Dot(bc)
-	if abd > acd and abd > bcd then c, a = a, c elseif acd > bcd and acd > abd then a, b = b, a end
-	ab, ac, bc = b - a, c - a, c - b
-	local right = ac:Cross(ab).Unit
-	local up = bc:Cross(right).Unit
-	local back = bc.Unit
-	local h = math.abs(ab:Dot(up))
-	return Vector3.new(0.03, h, math.abs(ab:Dot(back))), CFrame.fromMatrix((a + b) / 2, right, up, back),
-		Vector3.new(0.03, h, math.abs(ac:Dot(back))), CFrame.fromMatrix((a + c) / 2, -right, up, -back)
-end
-local function ring(pos, col, size, t)
-	t = t or 0.8
-	local p = wpart(Vector3.new(0.2, 1, 1), col, M.Neon, {Shape = Enum.PartType.Cylinder, CFrame = CFrame.new(pos) * CFrame.Angles(0, 0, math.pi / 2), Transparency = 0.25})
-	tw(p, t, {Size = Vector3.new(0.2, size, size), Transparency = 1})
-	Debris:AddItem(p, t + 0.1)
-end
-local function shake(a)
-	local h = hum(); if not h then return end
-	task.spawn(function()
-		for _ = 1, 8 do h.CameraOffset = Vector3.new(rnd(-a, a), rnd(-a, a), 0); task.wait(0.025) end
-		h.CameraOffset = Vector3.zero
-	end)
-end
-local function fadeOut(inst, t)
-	for _, d in ipairs(inst:GetDescendants()) do if d:IsA("BasePart") then tw(d, t, {Transparency = 1}) end end
-	Debris:AddItem(inst, t + 0.1)
+local function systemNotify(title, text)
+    pcall(function()
+        game:GetService("StarterGui"):SetCore("SendNotification", {
+            Title = title,
+            Text = text,
+            Duration = 6,
+        })
+    end)
 end
 
------------------------------------------------------------------- contexto de item
-local live = {}
-local function ctx(c)
-	local K = {c = c, items = {}, last = 0, parent = c}
-	K.rp = RaycastParams.new(); K.rp.FilterDescendantsInstances = {c}
-	live[K] = true
-	function K.add(x) K.items[#K.items + 1] = x return x end
-	function K.clean()
-		live[K] = nil
-		for i = #K.items, 1, -1 do
-			local x, t = K.items[i], typeof(K.items[i])
-			if t == "RBXScriptConnection" then x:Disconnect()
-			elseif t == "Instance" then x:Destroy()
-			elseif t == "function" then pcall(x) end
-		end
-		K.items = {}
-	end
-	function K.loop(f)
-		local t0 = os.clock()
-		return K.add(RS.RenderStepped:Connect(function(dt) f(os.clock() - t0, dt) end))
-	end
-	function K.part(size, cf, col, mat, o, class)
-		local p = Instance.new(class or "Part")
-		p.Size, p.Color, p.Material = size, col, mat or M.SmoothPlastic
-		p.CanCollide, p.CanQuery, p.CanTouch, p.Massless, p.CastShadow = false, false, false, true, false
-		if o then for k, v in pairs(o) do p[k] = v end end
-		p.Parent = K.parent
-		local w = Instance.new("Weld"); w.Part0, w.Part1, w.C0 = K.base, p, cf; w.Parent = p
-		K.add(p) return p, w
-	end
-	function K.cyl(len, dia, cf, col, mat, o)
-		o = o or {}; o.Shape = Enum.PartType.Cylinder
-		return K.part(Vector3.new(len, dia, dia), cf * CFrame.Angles(0, 0, math.pi / 2), col, mat, o)
-	end
-	function K.cylZ(len, dia, cf, col, mat, o)
-		o = o or {}; o.Shape = Enum.PartType.Cylinder
-		return K.part(Vector3.new(len, dia, dia), cf * CFrame.Angles(0, math.pi / 2, 0), col, mat, o)
-	end
-	function K.ball(d, cf, col, mat, o)
-		o = o or {}; o.Shape = Enum.PartType.Ball
-		return K.part(Vector3.new(d, d, d), cf, col, mat, o)
-	end
-	function K.rod(a, b, th, col, mat, o)
-		o = o or {}; o.Shape = Enum.PartType.Cylinder
-		return K.part(Vector3.new((b - a).Magnitude, th, th), dirCF(a, b), col, mat, o)
-	end
-	function K.moveRod(p, w, a, b)
-		p.Size = Vector3.new(math.max((b - a).Magnitude, 0.05), p.Size.Y, p.Size.Z); w.C0 = dirCF(a, b)
-	end
-	function K.tri(col, mat, o)
-		local p1, w1 = K.part(Vector3.new(0.05, 1, 1), CFrame.new(), col, mat, o, "WedgePart")
-		local p2, w2 = K.part(Vector3.new(0.05, 1, 1), CFrame.new(), col, mat, o, "WedgePart")
-		return {p1 = p1, w1 = w1, p2 = p2, w2 = w2}
-	end
-	function K.setTri(T, a, b, c)
-		local s1, c1, s2, c2 = triCF(a, b, c)
-		if not s1 then return end
-		T.p1.Size, T.w1.C0, T.p2.Size, T.w2.C0 = s1, c1, s2, c2
-	end
-	function K.on(p, fn) local o = K.base; K.base = p; fn(); K.base = o end
-	function K.light(par, col, range, br)
-		local l = Instance.new("PointLight"); l.Color, l.Range, l.Brightness = col, range, br; l.Parent = par
-		K.add(l) return l
-	end
-	function K.emit(par, pr)
-		local e = Instance.new("ParticleEmitter")
-		for k, v in pairs(pr) do e[k] = v end
-		e.Parent = par; K.add(e) return e
-	end
-	function K.torso()
-		K.base = c:FindFirstChild("UpperTorso") or c:FindFirstChild("Torso"); return K.base
-	end
-	function K.hand()
-		local h = c:FindFirstChild("RightHand") or c:FindFirstChild("Right Arm")
-		if not h then error("sem mão direita") end
-		local a = Instance.new("Part")
-		a.Size, a.Transparency, a.CanCollide, a.CanQuery, a.CanTouch, a.Massless, a.CastShadow = Vector3.one * 0.2, 1, false, false, false, true, false
-		a.Parent = c
-		local w = Instance.new("Weld")
-		w.Part0, w.Part1 = h, a
-		w.C0 = CFrame.new(0, h.Name == "RightHand" and -0.2 or -0.95, 0) * CFrame.Angles(-math.pi / 2, 0, 0)
-		w.Parent = a
-		K.add(a); K.base = a; return a
-	end
-	return K
+local function main()
+    ----------------------------------------------------------------------
+    -- Serviços
+    ----------------------------------------------------------------------
+    local Players = game:GetService("Players")
+    local RunService = game:GetService("RunService")
+    local TweenService = game:GetService("TweenService")
+    local UserInputService = game:GetService("UserInputService")
+    local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+    local player = Players.LocalPlayer
+    while not player do
+        task.wait()
+        player = Players.LocalPlayer
+    end
+    local playerGui = player:WaitForChild("PlayerGui")
+
+    ----------------------------------------------------------------------
+    -- Motor do jogo
+    ----------------------------------------------------------------------
+    local libraries = ReplicatedStorage:WaitForChild("Libraries", 15)
+    local gameSpecific = libraries and libraries:FindFirstChild("GameSpecific")
+    local poolFolder = gameSpecific and gameSpecific:FindFirstChild("Pool")
+    if not poolFolder then
+        systemNotify("AGN MENU", "Motor de sinuca não encontrado neste jogo.")
+        return
+    end
+
+    local function loadModule(name)
+        local module = poolFolder:FindFirstChild(name)
+        if not module then
+            return nil
+        end
+        local ok, result = pcall(require, module)
+        if ok then
+            return result
+        end
+        return nil
+    end
+
+    local Constants = loadModule("PoolConstants")
+    local Geometry = loadModule("PoolGeometry")
+    local Physics = loadModule("PoolPhysics")
+    local Rules = loadModule("PoolRules")
+    local InputController = loadModule("PoolInputController")
+    local Stepper = loadModule("PoolStepper")
+    local MatchTypes = loadModule("PoolMatchTypes")
+    local Replica = loadModule("PoolMatchReplica")
+    local HudRenderer = loadModule("PoolHudRenderer")
+    loadModule("PoolTableRenderer2D")
+
+    if not (Constants and Geometry and Physics and Rules and InputController) then
+        systemNotify("AGN MENU", "Os módulos da sinuca não puderam ser carregados.")
+        return
+    end
+
+    ----------------------------------------------------------------------
+    -- Estado, configurações e tema
+    ----------------------------------------------------------------------
+    local alive = true
+    local connections = {}
+
+    local function connect(signal, handler)
+        local connection = signal:Connect(handler)
+        connections[#connections + 1] = connection
+        return connection
+    end
+
+    local Config = {
+        GodGuides = true,
+        LongLines = true,
+        LineLength = 220,
+        AimAssist = true,
+        StickyAim = false,
+        Highlight = true,
+        OppAim = true,
+        GroupOverride = "Auto",
+        AutoPlaceBIH = true,
+        AutoPlay = false,
+        AutoDelay = 0.7,
+        PocketMarkers = true,
+        GuideOpacity = 0.85,
+        SpinPreset = "Center",
+    }
+
+    local Theme = {
+        Bg = Color3.fromRGB(13, 14, 20),
+        Panel = Color3.fromRGB(18, 19, 28),
+        Card = Color3.fromRGB(25, 27, 38),
+        CardHover = Color3.fromRGB(34, 37, 52),
+        Border = Color3.fromRGB(46, 50, 70),
+        Text = Color3.fromRGB(236, 239, 250),
+        Dim = Color3.fromRGB(137, 144, 170),
+        Accent = Color3.fromRGB(94, 129, 255),
+        Accent2 = Color3.fromRGB(150, 92, 255),
+        Good = Color3.fromRGB(0, 230, 118),
+        Bad = Color3.fromRGB(255, 68, 68),
+        Warn = Color3.fromRGB(255, 200, 0),
+        Enemy = Color3.fromRGB(255, 110, 50),
+        White = Color3.fromRGB(255, 255, 255),
+        Cue = Color3.fromRGB(255, 255, 255),
+        Deflect = Color3.fromRGB(180, 105, 255),
+        Gold = Color3.fromRGB(255, 215, 0),
+        Cyan = Color3.fromRGB(0, 240, 255),
+    }
+
+    local POWER_LABELS = {
+        SOFT = "SUAVE",
+        CTRL = "CONTR.",
+        MED = "MÉDIA",
+        HARD = "FORTE",
+        MAX = "MÁX.",
+    }
+
+    local Live = { Input = nil, Rules = nil }
+    local UI = {}
+    local notify
+
+    ----------------------------------------------------------------------
+    -- Ganchos no motor
+    ----------------------------------------------------------------------
+    local hookList = {}
+
+    local function hook(owner, name, capture)
+        local original = owner and owner[name]
+        if type(original) ~= "function" then
+            return
+        end
+        owner[name] = function(self, ...)
+            capture(self)
+            return original(self, ...)
+        end
+        hookList[#hookList + 1] = { owner = owner, name = name, original = original }
+    end
+
+    local function uninstallHooks()
+        for _, entry in ipairs(hookList) do
+            entry.owner[entry.name] = entry.original
+        end
+        table.clear(hookList)
+    end
+
+    hook(InputController, "Update", function(self) Live.Input = self end)
+    hook(InputController, "SetState", function(self) Live.Input = self end)
+    hook(Rules, "BeginShot", function(self) Live.Rules = self end)
+    hook(Rules, "IsLegalFirstContact", function(self) Live.Rules = self end)
+
+    ----------------------------------------------------------------------
+    -- Caçapas
+    ----------------------------------------------------------------------
+    local pockets = {}
+    do
+        local ok, raw = pcall(Geometry.GetPockets)
+        if ok and type(raw) == "table" then
+            for _, pocket in pairs(raw) do
+                if type(pocket) == "table" then
+                    local mouth = pocket.MouthCentre or pocket.Centre or pocket.Position or Vector2.zero
+                    local bowl = pocket.BowlCentre or mouth
+                    local normal = pocket.Normal
+                    pockets[#pockets + 1] = {
+                        Id = pocket.Id,
+                        VisualCentre = mouth:Lerp(bowl, 0.22),
+                        BowlCentre = bowl,
+                        MouthCentre = mouth,
+                        Normal = (normal and typeof(normal) == "Vector2") and normal or Vector2.zero,
+                        Radius = 2.1,
+                    }
+                end
+            end
+        end
+    end
+
+    ----------------------------------------------------------------------
+    -- Conversão mesa -> tela
+    ----------------------------------------------------------------------
+    local function tableToScreen(position)
+        if not position then
+            return nil, false
+        end
+        local view = Live.Input and Live.Input.View
+        if view and view.Mode == "3D" then
+            local camera = workspace.CurrentCamera
+            if not camera then
+                return nil, false
+            end
+            local point, onScreen = camera:WorldToViewportPoint(
+                Vector3.new(position.X, 5000 + Constants.BallDiameter * 0.5, -position.Y)
+            )
+            return Vector2.new(point.X, point.Y), onScreen and point.Z > 0
+        end
+        local renderer = view and view.Renderer2D
+        local root = renderer and renderer.Root
+        if not root or not root.Parent then
+            return nil, false
+        end
+        local nx = 0.5 + position.X / Constants.FrameWidth
+        local ny = 0.5 - position.Y / Constants.FrameHeight
+        return root.AbsolutePosition + Vector2.new(nx * root.AbsoluteSize.X, ny * root.AbsoluteSize.Y), true
+    end
+
+    local function inchesToScreen(inches)
+        local view = Live.Input and Live.Input.View
+        if view and view.Mode == "3D" then
+            local camera = workspace.CurrentCamera
+            if not camera then
+                return inches
+            end
+            local origin = camera:WorldToViewportPoint(Vector3.new(0, 5000, 0))
+            local offset = camera:WorldToViewportPoint(Vector3.new(inches, 5000, 0))
+            return math.abs(offset.X - origin.X)
+        end
+        local renderer = view and view.Renderer2D
+        local root = renderer and renderer.Root
+        if not root or not root.Parent then
+            return inches
+        end
+        return (inches / Constants.FrameWidth) * root.AbsoluteSize.X
+    end
+
+    ----------------------------------------------------------------------
+    -- Estado da partida
+    ----------------------------------------------------------------------
+    local frameId = 0
+    local seatCache = { frame = -1, seat = nil, match = nil }
+
+    local function mySeat()
+        if seatCache.frame == frameId then
+            return seatCache.seat, seatCache.match
+        end
+        local seat, match
+        if Replica and Replica.GetState then
+            local ok, state = pcall(Replica.GetState)
+            if ok and state then
+                match = state
+                if MatchTypes and MatchTypes.SeatOf then
+                    local okSeat, found = pcall(MatchTypes.SeatOf, state, player.UserId)
+                    if okSeat and found then
+                        seat = found
+                    end
+                end
+                if not seat and state.Seats then
+                    if state.Seats[1] == player.UserId then
+                        seat = 1
+                    elseif state.Seats[2] == player.UserId then
+                        seat = 2
+                    end
+                end
+                if not seat and state.Players then
+                    for index, entry in pairs(state.Players) do
+                        local id = (type(entry) == "table" and (entry.UserId or entry.Id)) or entry
+                        if id == player.UserId then
+                            seat = index
+                            break
+                        end
+                    end
+                end
+                if not seat then
+                    match = nil
+                end
+            end
+        end
+        seatCache.frame, seatCache.seat, seatCache.match = frameId, seat, match
+        return seat, match
+    end
+
+    local function isMyTurn()
+        local seat, match = mySeat()
+        if not seat or not match or match.Phase ~= "Playing" then
+            return false, match, seat
+        end
+        return match.Turn == seat, match, seat
+    end
+
+    local function getCue(sim)
+        return sim and sim.Balls and sim.Balls[Constants.CueBallNumber]
+    end
+
+    local function isActive(ball)
+        return ball and not ball.Pocketed and not ball.Sinking
+    end
+
+    local function getMyGroup()
+        if Config.GroupOverride == "Solid" then
+            return "Solid"
+        elseif Config.GroupOverride == "Stripe" then
+            return "Stripe"
+        end
+        local seat, match = mySeat()
+        if seat then
+            if match and match.Groups and match.Groups[seat] then
+                return match.Groups[seat]
+            end
+            if Live.Rules and Live.Rules.Groups and Live.Rules.Groups[seat] then
+                return Live.Rules.Groups[seat]
+            end
+            local hud = Live.Input and Live.Input.Hud
+            if hud and hud.Groups and hud.Groups[seat] then
+                return hud.Groups[seat]
+            end
+        end
+        return nil
+    end
+
+    local function isBreak()
+        local sim = Live.Input and Live.Input.Simulation
+        local _, match = mySeat()
+        return (Live.Rules and Live.Rules.Phase == "Break")
+            or (match and match.RulesPhase == "Break")
+            or (match and match.Phase == "Break")
+            or (sim and sim.IsBreakShot)
+            or false
+    end
+
+    local function isLegalFirst(number)
+        if not number or number == Constants.CueBallNumber then
+            return false
+        end
+        if isBreak() then
+            return true
+        end
+        local group = getMyGroup()
+        if not group then
+            return number ~= 8
+        end
+        local sim = Live.Input and Live.Input.Simulation
+        local remaining = 0
+        if sim and sim.Balls then
+            local first, last = 9, 15
+            if group == "Solid" then
+                first, last = 1, 7
+            end
+            for n = first, last do
+                if isActive(sim.Balls[n]) then
+                    remaining += 1
+                end
+            end
+        end
+        if remaining == 0 then
+            return number == 8
+        end
+        if number == 8 then
+            return false
+        end
+        if group == "Solid" then
+            return number >= 1 and number <= 7
+        end
+        return number >= 9 and number <= 15
+    end
+
+    local function getTargets(sim)
+        local list = {}
+        for n = 1, 15 do
+            local ball = sim.Balls[n]
+            if isActive(ball) and isLegalFirst(n) then
+                list[#list + 1] = ball
+            end
+        end
+        return list
+    end
+
+    local function currentKey()
+        local sim = Live.Input and Live.Input.Simulation
+        local cue = sim and getCue(sim)
+        if not (cue and isActive(cue) and sim.Settled) then
+            return nil
+        end
+        local _, match = mySeat()
+        return ((match and match.ShotIndex) or 0)
+            .. ":" .. math.floor(cue.Position.X * 4)
+            .. ":" .. math.floor(cue.Position.Y * 4)
+            .. ":" .. tostring(getMyGroup())
+    end
+
+    ----------------------------------------------------------------------
+    -- Solver (assíncrono: as simulações são distribuídas entre quadros)
+    ----------------------------------------------------------------------
+    local Solver = {
+        best = nil,
+        bestKey = nil,
+        solving = false,
+        solvingKey = nil,
+        token = 0,
+        lastError = nil,
+    }
+
+    local POWERS = { 0.50, 0.75, 1.00 }
+    local SIM_CANDIDATES = 6
+
+    local function powerKey(power)
+        if power < 0.55 then
+            return "SOFT"
+        elseif power < 0.68 then
+            return "CTRL"
+        elseif power < 0.82 then
+            return "MED"
+        elseif power < 0.95 then
+            return "HARD"
+        end
+        return "MAX"
+    end
+
+    local function pathBlocked(sim, ignore, from, to)
+        local order = sim.Order
+        if not order then
+            return false
+        end
+        local segment = to - from
+        local len2 = segment:Dot(segment)
+        local limit = Constants.BallDiameter + 0.05
+        for _, number in ipairs(order) do
+            local ball = sim.Balls[number]
+            if ball and ball ~= ignore and isActive(ball) and ball.Number ~= Constants.CueBallNumber then
+                local dist
+                if len2 < 1e-6 then
+                    dist = (ball.Position - from).Magnitude
+                else
+                    local t = math.clamp((ball.Position - from):Dot(segment) / len2, 0, 1)
+                    dist = (ball.Position - (from + segment * t)).Magnitude
+                end
+                if dist < limit then
+                    return true
+                end
+            end
+        end
+        return false
+    end
+
+    local function simulate(sim, dir, power, spin, targetBall)
+        if not (Stepper and Stepper.RunToSettle and Physics.Clone and Physics.Shoot) then
+            return nil
+        end
+        local okClone, clone = pcall(Physics.Clone, sim)
+        if not (okClone and clone) then
+            return nil
+        end
+        if not pcall(Physics.Shoot, clone, dir, power, spin or Vector2.zero) then
+            return nil
+        end
+        if not pcall(Stepper.RunToSettle, clone) then
+            return nil
+        end
+
+        local cueAfter = clone.Balls[Constants.CueBallNumber]
+        local cuePotted = not cueAfter or cueAfter.Pocketed or cueAfter.Sinking
+
+        local targetPotted = false
+        if targetBall then
+            local after = clone.Balls[targetBall.Number]
+            if after and (after.Pocketed or after.Sinking) then
+                targetPotted = true
+            end
+        end
+
+        local eight = clone.Balls[8]
+        local eightPotted = eight and (eight.Pocketed or eight.Sinking) or false
+
+        local myPotted = 0
+        for n = 1, 15 do
+            if isLegalFirst(n) then
+                local before = sim.Balls[n]
+                local after = clone.Balls[n]
+                if before and isActive(before) and after and (after.Pocketed or after.Sinking) then
+                    myPotted += 1
+                end
+            end
+        end
+
+        local leave = 0
+        if not cuePotted and cueAfter then
+            local rest = cueAfter.Position
+            local bestLeave = 0
+            local remaining = 0
+            for n = 1, 15 do
+                local ball = clone.Balls[n]
+                if ball and not ball.Pocketed and not ball.Sinking and isLegalFirst(n) then
+                    if not (targetBall and n == targetBall.Number) then
+                        remaining += 1
+                        local bestAlign = 0
+                        for _, pocket in ipairs(pockets) do
+                            local toPocket = pocket.MouthCentre - ball.Position
+                            if toPocket.Magnitude > 0.5 then
+                                local pocketDir = toPocket.Unit
+                                local ghost = ball.Position - pocketDir * Constants.BallDiameter
+                                local toGhost = ghost - rest
+                                if toGhost.Magnitude > 0.5 then
+                                    local align = toGhost.Unit:Dot(pocketDir)
+                                    if align > bestAlign then
+                                        bestAlign = align
+                                    end
+                                end
+                            end
+                        end
+                        local distance = (ball.Position - rest).Magnitude
+                        local distScore = 1 - math.clamp(math.abs(distance - 18) / 40, 0, 1)
+                        local score = distScore * 0.35 + math.clamp(bestAlign, 0, 1) * 0.65
+                        if score > bestLeave then
+                            bestLeave = score
+                        end
+                    end
+                end
+            end
+            if remaining == 0 then
+                bestLeave = 1 - math.clamp((math.abs(rest.X) + math.abs(rest.Y)) / 60, 0, 1)
+            end
+            leave = bestLeave
+        end
+
+        return {
+            TargetPotted = targetPotted,
+            CuePotted = cuePotted,
+            EightPotted = eightPotted,
+            MyPotted = myPotted,
+            LeaveScore = leave,
+            CueRest = (not cuePotted and cueAfter) and cueAfter.Position or nil,
+        }
+    end
+
+    local function findSafety(sim, cue, spin, targets, stale)
+        local group = getMyGroup()
+        local first, last = 1, 15
+        if group == "Solid" then
+            first, last = 9, 15
+        elseif group == "Stripe" then
+            first, last = 1, 7
+        end
+
+        local bestScore, bestShot = -math.huge, nil
+        for _, ball in ipairs(targets) do
+            local toBall = ball.Position - cue.Position
+            if toBall.Magnitude >= 0.5 then
+                local dir = toBall.Unit
+                local result = simulate(sim, dir, 0.30, spin, ball)
+                task.wait()
+                if stale() then
+                    return nil
+                end
+                if result then
+                    local score
+                    if result.CuePotted or result.EightPotted then
+                        score = -99999
+                    elseif result.CueRest then
+                        local nearest = math.huge
+                        for n = first, last do
+                            local other = sim.Balls[n]
+                            if other and isActive(other) then
+                                nearest = math.min(nearest, (other.Position - result.CueRest).Magnitude)
+                            end
+                        end
+                        score = math.clamp(nearest / 40, 0, 1) * 50
+                        local halfW, halfH = Constants.PlayWidth / 2, Constants.PlayHeight / 2
+                        local edge = math.min(
+                            math.abs(result.CueRest.X - halfW), math.abs(result.CueRest.X + halfW),
+                            math.abs(result.CueRest.Y - halfH), math.abs(result.CueRest.Y + halfH)
+                        )
+                        if edge < 5 then
+                            score += 15
+                        end
+                    else
+                        score = -toBall.Magnitude * 0.5
+                    end
+                    if score > bestScore then
+                        bestScore = score
+                        bestShot = {
+                            Dir = dir, Power = 0.30, Ball = ball, Pocket = nil,
+                            Ghost = ball.Position - dir * Constants.BallDiameter,
+                            CosCut = 0.5, Score = score, Kind = "safety",
+                            Scratch = result.CuePotted, PowerKey = "SOFT", SimResult = result,
+                        }
+                    end
+                end
+            end
+        end
+        return bestShot
+    end
+
+    local function solveShot(token)
+        local function stale()
+            return token ~= Solver.token or not alive
+        end
+
+        local input = Live.Input
+        local sim = input and input.Simulation
+        local cue = sim and getCue(sim)
+        if not (cue and isActive(cue) and sim.Settled) then
+            return nil
+        end
+
+        if isBreak() then
+            local nearestDist, nearest = math.huge, nil
+            for n = 1, 15 do
+                local ball = sim.Balls[n]
+                if isActive(ball) then
+                    local dist = (ball.Position - cue.Position).Magnitude
+                    if dist < nearestDist then
+                        nearestDist, nearest = dist, ball
+                    end
+                end
+            end
+            if nearest then
+                local dir = (nearest.Position - cue.Position).Unit
+                return {
+                    Dir = dir, Power = 1.0, Ball = nearest, Pocket = nil,
+                    Ghost = nearest.Position - dir * Constants.BallDiameter,
+                    CosCut = 1.0, Score = 99999, Scratch = false, Dist = nearestDist,
+                    Kind = "break", PowerKey = "MAX",
+                }
+            end
+        end
+
+        local targets = getTargets(sim)
+        local spin = (input.Hud and input.Hud.Spin) or Vector2.zero
+        local widthRef = Constants.PlayWidth * 0.9
+
+        -- Fase 1: triagem geométrica barata
+        local candidates = {}
+        for _, ball in ipairs(targets) do
+            for _, pocket in ipairs(pockets) do
+                local toPocket = pocket.MouthCentre - ball.Position
+                local bpDist = toPocket.Magnitude
+                if bpDist >= 0.5 then
+                    local pocketDir = toPocket.Unit
+                    local facing = pocket.Normal.Magnitude <= 0.01 or pocketDir:Dot(pocket.Normal) >= 0.12
+                    if facing then
+                        local ghost = ball.Position - pocketDir * Constants.BallDiameter
+                        local toGhost = ghost - cue.Position
+                        local dist = toGhost.Magnitude
+                        if dist >= 0.5 then
+                            local dir = toGhost.Unit
+                            local cut = dir:Dot(pocketDir)
+                            if cut >= 0.22 and not pathBlocked(sim, ball, ball.Position, pocket.MouthCentre) then
+                                local score = cut * 5
+                                    + (1 - math.clamp(bpDist / widthRef, 0, 1)) * 2
+                                    + (1 - math.clamp(dist / widthRef, 0, 1))
+                                if pathBlocked(sim, ball, cue.Position, ghost) then
+                                    score -= 3
+                                end
+                                if ball.Number == 8 then
+                                    score += 10
+                                end
+                                candidates[#candidates + 1] = {
+                                    Dir = dir, Ball = ball, Pocket = pocket, Ghost = ghost,
+                                    CosCut = cut, GeoScore = score, Dist = dist, BpDist = bpDist,
+                                }
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        table.sort(candidates, function(a, b) return a.GeoScore > b.GeoScore end)
+
+        -- Fase 2: simulação física das melhores, uma por quadro
+        local shots = {}
+        local simCount = math.min(#candidates, SIM_CANDIDATES)
+        for i = 1, simCount do
+            local c = candidates[i]
+            local bestPower, bestScore, bestResult = 1.0, -math.huge, nil
+            for _, power in ipairs(POWERS) do
+                local result = simulate(sim, c.Dir, power, spin, c.Ball)
+                task.wait()
+                if stale() then
+                    return nil
+                end
+                if result then
+                    local score
+                    if result.CuePotted then
+                        score = -99999
+                    elseif result.EightPotted and c.Ball.Number ~= 8 then
+                        score = -99999
+                    elseif result.TargetPotted then
+                        score = 1000 + result.LeaveScore * 250 + result.MyPotted * 180 + (1 - power) * 8
+                        if c.Ball.Number == 8 then
+                            score += 5000
+                        end
+                    else
+                        score = -40 + result.LeaveScore * 15
+                    end
+                    if score > bestScore then
+                        bestScore, bestPower, bestResult = score, power, result
+                    end
+                end
+            end
+            if not bestResult then
+                bestScore, bestPower = c.GeoScore, 1.0
+            end
+            shots[#shots + 1] = {
+                Dir = c.Dir, Power = bestPower, Ball = c.Ball, Pocket = c.Pocket, Ghost = c.Ghost,
+                CosCut = c.CosCut,
+                Score = bestScore + c.CosCut * 3 + (1 - math.clamp(c.BpDist / widthRef, 0, 1)),
+                Scratch = bestResult and bestResult.CuePotted or false,
+                Dist = c.Dist, Kind = "direct", PowerKey = powerKey(bestPower), SimResult = bestResult,
+            }
+        end
+        for i = simCount + 1, math.min(#candidates, 20) do
+            local c = candidates[i]
+            shots[#shots + 1] = {
+                Dir = c.Dir, Power = 1.0, Ball = c.Ball, Pocket = c.Pocket, Ghost = c.Ghost,
+                CosCut = c.CosCut, Score = c.GeoScore - 500, Scratch = false, Dist = c.Dist,
+                Kind = "direct", PowerKey = "MAX",
+            }
+        end
+
+        -- Fase 3: combinadas, apenas se nenhuma tacada direta for boa
+        local hasGood = false
+        for _, shot in ipairs(shots) do
+            if shot.Score > 500 then
+                hasGood = true
+                break
+            end
+        end
+        if not hasGood and #targets >= 2 then
+            local tried = 0
+            for _, first in ipairs(targets) do
+                if tried >= 6 then
+                    break
+                end
+                local toFirst = first.Position - cue.Position
+                if toFirst.Magnitude > 0.5 then
+                    for _, second in ipairs(targets) do
+                        if second ~= first and tried < 6 then
+                            for _, pocket in ipairs(pockets) do
+                                if tried >= 6 then
+                                    break
+                                end
+                                local toPocket = pocket.MouthCentre - second.Position
+                                if toPocket.Magnitude >= 0.5 then
+                                    local pocketDir = toPocket.Unit
+                                    local ghost2 = second.Position - pocketDir * Constants.BallDiameter
+                                    local between = ghost2 - first.Position
+                                    if between.Magnitude >= 0.5 then
+                                        local betweenDir = between.Unit
+                                        local ghost1 = first.Position - betweenDir * Constants.BallDiameter
+                                        local toGhost1 = ghost1 - cue.Position
+                                        if toGhost1.Magnitude >= 0.5 then
+                                            local dir = toGhost1.Unit
+                                            if dir:Dot(betweenDir) >= 0.3 and betweenDir:Dot(pocketDir) >= 0.3 then
+                                                tried += 1
+                                                local result = simulate(sim, dir, 1.0, spin, second)
+                                                task.wait()
+                                                if stale() then
+                                                    return nil
+                                                end
+                                                if result and result.TargetPotted and not result.CuePotted then
+                                                    local score = 600 + result.LeaveScore * 80
+                                                    if result.EightPotted and second.Number ~= 8 then
+                                                        score = -99999
+                                                    end
+                                                    shots[#shots + 1] = {
+                                                        Dir = dir, Power = 1.0, Ball = second, Pocket = pocket,
+                                                        Ghost = ghost1, CosCut = dir:Dot(betweenDir), Score = score,
+                                                        Scratch = false, Dist = toGhost1.Magnitude,
+                                                        Kind = "combo", PowerKey = "MAX", SimResult = result,
+                                                    }
+                                                end
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        table.sort(shots, function(a, b) return a.Score > b.Score end)
+        if #shots > 0 and shots[1].Score > -500 then
+            return shots[1]
+        end
+        return findSafety(sim, cue, spin, targets, stale)
+    end
+
+    function Solver.invalidate()
+        Solver.token += 1
+        Solver.solving = false
+        Solver.solvingKey = nil
+        Solver.best = nil
+        Solver.bestKey = nil
+    end
+
+    function Solver.request(force)
+        local key = currentKey()
+        if not key then
+            return false
+        end
+        if Solver.solving then
+            if not force and Solver.solvingKey == key then
+                return true
+            end
+        elseif not force and Solver.bestKey == key then
+            return true
+        end
+
+        Solver.token += 1
+        local token = Solver.token
+        Solver.solving = true
+        Solver.solvingKey = key
+        Solver.lastError = nil
+
+        task.spawn(function()
+            local ok, result = pcall(solveShot, token)
+            if token ~= Solver.token then
+                return
+            end
+            Solver.solving = false
+            Solver.solvingKey = nil
+            if ok then
+                Solver.best = result
+            else
+                Solver.best = nil
+                Solver.lastError = tostring(result)
+            end
+            Solver.bestKey = key
+        end)
+        return true
+    end
+
+    function Solver.await()
+        local key = currentKey()
+        if not key then
+            return nil
+        end
+        if Solver.bestKey ~= key or Solver.solving then
+            Solver.request(false)
+        end
+        local started = os.clock()
+        while alive and Solver.solving and os.clock() - started < 8 do
+            task.wait()
+        end
+        if Solver.bestKey == currentKey() then
+            return Solver.best
+        end
+        return nil
+    end
+
+    function Solver.fresh(key)
+        return key ~= nil and Solver.bestKey == key
+    end
+
+    ----------------------------------------------------------------------
+    -- Ações
+    ----------------------------------------------------------------------
+    local Actions = {}
+    local anim
+    local viewController
+
+    function Actions.aimAnimating()
+        return anim ~= nil
+    end
+
+    function Actions.aimSmooth(dir, duration)
+        local input = Live.Input
+        if not input then
+            return false
+        end
+        local current = input.Direction
+        if not current or current.Magnitude < 1e-4 then
+            input.Direction = dir
+            return true
+        end
+        current = current.Unit
+        local target = dir.Unit
+        local angle = math.acos(math.clamp(current:Dot(target), -1, 1))
+        if angle < 1e-4 then
+            input.Direction = target
+            return true
+        end
+        anim = {
+            base = math.atan2(current.Y, current.X),
+            turn = (current.X * target.Y - current.Y * target.X) >= 0 and 1 or -1,
+            total = angle,
+            start = os.clock(),
+            duration = math.max(duration or 0.28, 0.06),
+        }
+        input.AimLocked = true
+        return true
+    end
+
+    function Actions.canShoot()
+        local input = Live.Input
+        if not input then
+            return false, "Sem partida"
+        end
+        local state = input.State
+        if state ~= "Aiming" and state ~= "Charging" and state ~= "BallInHand" then
+            return false, "Você não está mirando"
+        end
+        if not isMyTurn() then
+            return false, "Não é a sua vez"
+        end
+        return true
+    end
+
+    function Actions.aimAt(dir, lock)
+        local input = Live.Input
+        if not input then
+            return false
+        end
+        input.Direction = dir
+        if lock then
+            input.AimLocked = true
+            if input.Mouse and input.Mouse.mouseViewport then
+                input.AimAnchor = input.Mouse.mouseViewport
+            end
+        end
+        return true
+    end
+
+    function Actions.releaseAim()
+        local input = Live.Input
+        if not input then
+            return
+        end
+        input.AimLocked = false
+        input.AimAnchor = nil
+    end
+
+    function Actions.fire(dir, power)
+        local input = Live.Input
+        if not (input and input.ShotBindable) then
+            return false, "Controle de tacada indisponível"
+        end
+        local ok, reason = Actions.canShoot()
+        if not ok then
+            return false, reason
+        end
+        if not getCue(input.Simulation) then
+            return false, "Bola branca não encontrada"
+        end
+        local spin = (input.Hud and input.Hud.Spin) or Vector2.zero
+        input.Power = 0
+        input.CanPlaceCueBall = false
+        if HudRenderer and HudRenderer.SetPower and input.Hud then
+            pcall(HudRenderer.SetPower, input.Hud, 0)
+        end
+        input.ShotBindable:Fire(dir, math.clamp(power, 0, 1), spin)
+        return true
+    end
+
+    local function shotName(shot)
+        if shot.Kind == "safety" then
+            return "Defesa"
+        elseif shot.Kind == "break" then
+            return "Abertura"
+        elseif shot.Kind == "combo" then
+            return "Combinada • Bola " .. shot.Ball.Number
+        end
+        return "Bola " .. shot.Ball.Number
+    end
+
+    function Actions.shootBest()
+        local shot = Solver.await()
+        if not shot then
+            return false, Solver.lastError and "Falha ao calcular a tacada" or "Nenhuma tacada disponível"
+        end
+        Actions.aimAt(shot.Dir)
+        local ok, reason = Actions.fire(shot.Dir, shot.Power)
+        if ok then
+            notify("Tacada ideal", string.format("%s • %d%% [%s]", shotName(shot),
+                math.floor(shot.Power * 100), POWER_LABELS[shot.PowerKey] or "MÁX."), Theme.Gold)
+        end
+        return ok, reason
+    end
+
+    function Actions.snapAim()
+        local shot = Solver.await()
+        if shot and Live.Input then
+            Actions.aimAt(shot.Dir, true)
+            task.delay(0.8, Actions.releaseAim)
+            notify("Mira travada", shotName(shot), Theme.Accent)
+        else
+            notify("Mira", "Nenhuma tacada disponível", Theme.Bad)
+        end
+    end
+
+    function Actions.placeBest()
+        local input = Live.Input
+        if not input or input.State ~= "BallInHand" then
+            return false, "Sem bola na mão"
+        end
+        local sim = input.Simulation
+        local cue = sim and getCue(sim)
+        if not cue then
+            return false, "Bola branca não encontrada"
+        end
+
+        local width, height = Constants.PlayWidth, Constants.PlayHeight
+        local margin = Constants.BallRadius + 0.3
+        local minX, maxX = -width / 2 + margin, width / 2 - margin
+        local minY, maxY = -height / 2 + margin, height / 2 - margin
+        if Live.Rules and Live.Rules.BehindHeadString then
+            local ok, spot = pcall(function() return Geometry.BreakSpot end)
+            if ok and typeof(spot) == "Vector2" then
+                local sign = spot.Y >= 0 and 1 or -1
+                local a = sign * (height / 2 - margin)
+                local b = sign * (height / 4)
+                minY, maxY = math.min(a, b), math.max(a, b)
+            end
+        end
+
+        -- Linhas de tacada livres, calculadas uma única vez (não dependem do ponto)
+        local lines = {}
+        for _, ball in ipairs(getTargets(sim)) do
+            for _, pocket in ipairs(pockets) do
+                local toPocket = pocket.MouthCentre - ball.Position
+                if toPocket.Magnitude > 0.5 and not pathBlocked(sim, ball, ball.Position, pocket.MouthCentre) then
+                    local pocketDir = toPocket.Unit
+                    lines[#lines + 1] = {
+                        ghost = ball.Position - pocketDir * Constants.BallDiameter,
+                        dir = pocketDir,
+                    }
+                end
+            end
+        end
+
+        local bestScore, bestSpot = -math.huge, nil
+        local column = 0
+        for x = minX, maxX, 2.5 do
+            for y = minY, maxY, 2.5 do
+                local spot = Vector2.new(x, y)
+                local free = true
+                for _, number in ipairs(sim.Order or {}) do
+                    local other = sim.Balls[number]
+                    if other and other ~= cue and isActive(other)
+                        and (other.Position - spot).Magnitude < Constants.BallDiameter + 0.1 then
+                        free = false
+                        break
+                    end
+                end
+                if free then
+                    local score = -((x * x + y * y) * 1e-4)
+                    for _, line in ipairs(lines) do
+                        local toGhost = line.ghost - spot
+                        if toGhost.Magnitude > 0.5 then
+                            local align = toGhost.Unit:Dot(line.dir)
+                            if align > 0.45 then
+                                score += align * 3
+                            end
+                        end
+                    end
+                    if score > bestScore then
+                        bestScore, bestSpot = score, spot
+                    end
+                end
+            end
+            column += 1
+            if column % 10 == 0 then
+                task.wait()
+                if not alive then
+                    return false
+                end
+            end
+        end
+
+        if not bestSpot then
+            return false, "Nenhum ponto livre"
+        end
+        if not (Live.Input and Live.Input.State == "BallInHand") then
+            return false, "Sem bola na mão"
+        end
+
+        cue.Position = bestSpot
+        local view = input.View
+        if viewController == nil then
+            local module = poolFolder:FindFirstChild("PoolViewController")
+            viewController = false
+            if module then
+                local ok, result = pcall(require, module)
+                if ok and result then
+                    viewController = result
+                end
+            end
+        end
+        if view and viewController and viewController.SetBall then
+            pcall(viewController.SetBall, view, Constants.CueBallNumber, bestSpot)
+        end
+        notify("Bola posicionada", string.format("(%.1f, %.1f)", bestSpot.X, bestSpot.Y), Theme.Good)
+        return true
+    end
+
+    local SPIN_VECTORS = {
+        Center = Vector2.zero,
+        Follow = Vector2.new(0, 0.7),
+        Draw = Vector2.new(0, -0.7),
+        Left = Vector2.new(-0.7, 0),
+        Right = Vector2.new(0.7, 0),
+    }
+
+    function Actions.setSpin(preset)
+        Config.SpinPreset = preset
+        local input = Live.Input
+        if input and input.Hud and HudRenderer and HudRenderer.SetSpin then
+            pcall(HudRenderer.SetSpin, input.Hud, SPIN_VECTORS[preset] or Vector2.zero)
+        end
+    end
+
+    ----------------------------------------------------------------------
+    -- Overlay de guias
+    ----------------------------------------------------------------------
+    local Overlay = {
+        lines = {}, circles = {},
+        usedLines = 0, usedCircles = 0,
+        prevLines = 0, prevCircles = 0,
+    }
+
+    do
+        local gui = Instance.new("ScreenGui")
+        gui.Name = "AGNMenuGuias"
+        gui.ResetOnSpawn = false
+        gui.IgnoreGuiInset = true
+        gui.DisplayOrder = 60000
+        gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+        gui.Parent = playerGui
+        Overlay.Gui = gui
+
+        for _ = 1, 50 do
+            local line = Instance.new("Frame")
+            line.AnchorPoint = Vector2.new(0.5, 0.5)
+            line.BorderSizePixel = 0
+            line.BackgroundColor3 = Theme.White
+            line.Visible = false
+            line.ZIndex = 10
+            line.Parent = gui
+            Overlay.lines[#Overlay.lines + 1] = line
+        end
+
+        for _ = 1, 80 do
+            local holder = Instance.new("Frame")
+            holder.AnchorPoint = Vector2.new(0.5, 0.5)
+            holder.BackgroundTransparency = 1
+            holder.Visible = false
+            holder.ZIndex = 11
+
+            local ring = Instance.new("Frame")
+            ring.AnchorPoint = Vector2.new(0.5, 0.5)
+            ring.Position = UDim2.fromScale(0.5, 0.5)
+            ring.Size = UDim2.fromScale(1, 1)
+            ring.BackgroundColor3 = Theme.White
+            ring.BackgroundTransparency = 1
+            ring.BorderSizePixel = 0
+            ring.Parent = holder
+            local ringCorner = Instance.new("UICorner")
+            ringCorner.CornerRadius = UDim.new(1, 0)
+            ringCorner.Parent = ring
+            local ringStroke = Instance.new("UIStroke")
+            ringStroke.Thickness = 2
+            ringStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+            ringStroke.Parent = ring
+
+            holder.Parent = gui
+            Overlay.circles[#Overlay.circles + 1] = { holder = holder, stroke = ringStroke, fill = ring }
+        end
+
+        local tag = Instance.new("TextLabel")
+        tag.Name = "EtiquetaForca"
+        tag.AnchorPoint = Vector2.new(0.5, 1)
+        tag.Size = UDim2.fromOffset(112, 26)
+        tag.BackgroundColor3 = Theme.Card
+        tag.BackgroundTransparency = 0.12
+        tag.BorderSizePixel = 0
+        tag.Font = Enum.Font.GothamBold
+        tag.TextSize = 12
+        tag.TextColor3 = Theme.Gold
+        tag.Text = ""
+        tag.Visible = false
+        tag.ZIndex = 30
+        tag.Parent = gui
+        local tagCorner = Instance.new("UICorner")
+        tagCorner.CornerRadius = UDim.new(0, 6)
+        tagCorner.Parent = tag
+        local tagStroke = Instance.new("UIStroke")
+        tagStroke.Color = Theme.Gold
+        tagStroke.Transparency = 0.3
+        tagStroke.Thickness = 1.2
+        tagStroke.Parent = tag
+        Overlay.PowerTag = tag
+        Overlay.PowerTagStroke = tagStroke
+    end
+
+    local function opacity(base)
+        local factor = math.clamp(Config.GuideOpacity, 0.05, 1)
+        return math.clamp(1 - (1 - (base or 0)) * factor, 0, 1)
+    end
+
+    local function drawLine(from, to, color, thickness, transparency)
+        if not (from and to) then
+            return
+        end
+        local index = Overlay.usedLines
+        if index >= #Overlay.lines then
+            return
+        end
+        local delta = to - from
+        local length = delta.Magnitude
+        if length < 1 or length > 9000 then
+            return
+        end
+        index += 1
+        Overlay.usedLines = index
+        local line = Overlay.lines[index]
+        line.Visible = true
+        line.Position = UDim2.fromOffset((from.X + to.X) * 0.5, (from.Y + to.Y) * 0.5)
+        line.Size = UDim2.fromOffset(length, thickness or 2)
+        line.Rotation = math.deg(math.atan2(delta.Y, delta.X))
+        line.BackgroundColor3 = color or Theme.White
+        line.BackgroundTransparency = opacity(transparency or 0.15)
+    end
+
+    local function drawCircle(center, radius, color, thickness, fillTransparency, strokeTransparency)
+        if not center then
+            return
+        end
+        local index = Overlay.usedCircles
+        if index >= #Overlay.circles then
+            return
+        end
+        index += 1
+        Overlay.usedCircles = index
+        local entry = Overlay.circles[index]
+        local size = math.clamp(radius * 2, 4, 800)
+        entry.holder.Visible = true
+        entry.holder.Position = UDim2.fromOffset(center.X, center.Y)
+        entry.holder.Size = UDim2.fromOffset(size, size)
+        entry.stroke.Color = color or Theme.White
+        entry.stroke.Thickness = thickness or 2
+        entry.stroke.Transparency = opacity(strokeTransparency or 0.15)
+        entry.fill.BackgroundColor3 = color or Theme.White
+        entry.fill.BackgroundTransparency = opacity(fillTransparency or 1)
+    end
+
+    local function beginDraw()
+        Overlay.usedLines = 0
+        Overlay.usedCircles = 0
+    end
+
+    local function endDraw()
+        for i = Overlay.usedLines + 1, Overlay.prevLines do
+            Overlay.lines[i].Visible = false
+        end
+        for i = Overlay.usedCircles + 1, Overlay.prevCircles do
+            Overlay.circles[i].holder.Visible = false
+        end
+        Overlay.prevLines = Overlay.usedLines
+        Overlay.prevCircles = Overlay.usedCircles
+    end
+
+    local function extendPath(origin, dir, maxDistance)
+        local width, height = Constants.PlayWidth, Constants.PlayHeight
+        local radius = Constants.BallRadius
+        local points = { origin }
+        local position, direction = origin, dir
+        local travelled = 0
+        local endPocket
+
+        for _ = 1, 6 do
+            local remaining = maxDistance - travelled
+            if remaining <= 1 then
+                break
+            end
+            local pocketT, hitPocket = remaining, nil
+            for _, pocket in ipairs(pockets) do
+                local toMouth = pocket.MouthCentre - position
+                local t = toMouth:Dot(direction)
+                if t > 0.5 and t < pocketT
+                    and (position + direction * t - pocket.MouthCentre).Magnitude < 3.2 then
+                    pocketT, hitPocket = t, pocket
+                end
+            end
+            local tx = direction.X > 1e-6 and (width / 2 - radius - position.X) / direction.X
+                or (direction.X < -1e-6 and (-width / 2 + radius - position.X) / direction.X or math.huge)
+            local ty = direction.Y > 1e-6 and (height / 2 - radius - position.Y) / direction.Y
+                or (direction.Y < -1e-6 and (-height / 2 + radius - position.Y) / direction.Y or math.huge)
+            local wallT = math.min(tx, ty)
+            local hitsWall = wallT > 0 and wallT < pocketT
+            local travel = hitsWall and wallT or pocketT
+            local nextPoint = position + direction * travel
+            points[#points + 1] = nextPoint
+            travelled += travel
+            if hitsWall then
+                if tx <= ty then
+                    direction = Vector2.new(-direction.X, direction.Y)
+                else
+                    direction = Vector2.new(direction.X, -direction.Y)
+                end
+                position = nextPoint
+            else
+                endPocket = hitPocket
+                break
+            end
+        end
+        return points, endPocket
+    end
+
+    local function drawSplitPath(points, splitDistance, color, thickness, nearTransparency, farTransparency)
+        local travelled = 0
+        for i = 1, #points - 1 do
+            local a, b = points[i], points[i + 1]
+            local length = (b - a).Magnitude
+            if length > 0.05 then
+                local endDist = travelled + length
+                if not splitDistance or endDist <= splitDistance then
+                    local sa, va = tableToScreen(a)
+                    local sb, vb = tableToScreen(b)
+                    if sa and sb and (va or vb) then
+                        drawLine(sa, sb, color, thickness, nearTransparency)
+                    end
+                elseif travelled >= splitDistance then
+                    local sa, va = tableToScreen(a)
+                    local sb, vb = tableToScreen(b)
+                    if sa and sb and (va or vb) then
+                        drawLine(sa, sb, color, thickness, farTransparency)
+                    end
+                else
+                    local mid = a + (b - a).Unit * (splitDistance - travelled)
+                    local sa, va = tableToScreen(a)
+                    local sm, vm = tableToScreen(mid)
+                    local sb, vb = tableToScreen(b)
+                    if sa and sm and (va or vm) then
+                        drawLine(sa, sm, color, thickness, nearTransparency)
+                    end
+                    if sm and sb and (vm or vb) then
+                        drawLine(sm, sb, color, thickness, farTransparency)
+                    end
+                end
+                travelled = endDist
+            end
+        end
+    end
+
+    local function drawGhostChain(points, color, radius, spacing, maxDots)
+        spacing = math.max(spacing or 5, 1)
+        local offset = spacing * 0.5
+        local left = maxDots or 20
+        for i = 1, #points - 1 do
+            local a, b = points[i], points[i + 1]
+            local length = (b - a).Magnitude
+            if length > 0.1 then
+                local dir = (b - a).Unit
+                while offset <= length - 0.1 do
+                    local screen, visible = tableToScreen(a + dir * offset)
+                    if screen and visible then
+                        drawCircle(screen, radius, color, 1.4, 1.0, 0.4)
+                    end
+                    left -= 1
+                    if left <= 0 then
+                        return
+                    end
+                    offset += spacing
+                end
+                offset -= length
+            end
+        end
+    end
+
+    local function cueDeflect(sim, dir, prediction, power)
+        if not (prediction and prediction.Kind == "Ball" and prediction.ObjectDirection) then
+            return nil, nil
+        end
+        local cueDir = prediction.CueDirection
+        local cueDist = prediction.CueDistance
+        if cueDir and cueDist then
+            return cueDir, cueDist
+        end
+        local physics = Constants.Physics
+        if not physics then
+            return nil, nil
+        end
+        if not cueDir then
+            local dot = dir:Dot(prediction.ObjectDirection)
+            local deflected = dir - prediction.ObjectDirection * (dot * (1 + (physics.BallRestitution or 0.95)) / 2)
+            if deflected.Magnitude > 0.05 then
+                cueDir = deflected.Unit
+            end
+        end
+        if not cueDist then
+            local ok, speed = pcall(function() return Physics.GetShotSpeed(sim, power) end)
+            if ok and speed and Physics.RollDistance ~= nil then
+                local residual = math.sqrt(math.max(
+                    speed * speed - 2 * (physics.RollingDeceleration or 20) * (prediction.Distance or 0), 0))
+                local fraction = math.clamp(prediction.ImpactFraction or 0, 0, 0.999)
+                local okRoll, distance = pcall(Physics.RollDistance, residual * math.sqrt(1 - fraction * fraction))
+                if okRoll then
+                    cueDist = distance
+                end
+            end
+        end
+        return cueDir, cueDist
+    end
+
+    -- Previsão com cache: só recalcula quando mira, força ou mesa mudam
+    local predictCache = {}
+    local function predict(slot, sim, dir, power, spin, key)
+        local c = predictCache[slot]
+        if c and c.key == key and c.sim == sim and c.power == power
+            and c.dx == dir.X and c.dy == dir.Y and c.sx == spin.X and c.sy == spin.Y then
+            return c.result
+        end
+        local ok, result = pcall(Physics.PredictShot, sim, dir, power, spin, 1 / 60)
+        if not ok then
+            result = nil
+        end
+        predictCache[slot] = {
+            key = key, sim = sim, power = power,
+            dx = dir.X, dy = dir.Y, sx = spin.X, sy = spin.Y, result = result,
+        }
+        return result
+    end
+
+    local frameKey
+
+    local function renderGuides()
+        beginDraw()
+        local input = Live.Input
+        local sim = input and input.Simulation
+        local seat, match = mySeat()
+        if not (match and match.Phase == "Playing" and sim) then
+            Overlay.PowerTag.Visible = false
+            endDraw()
+            return
+        end
+
+        if Config.PocketMarkers then
+            for _, pocket in ipairs(pockets) do
+                local screen, visible = tableToScreen(pocket.VisualCentre)
+                if visible then
+                    drawCircle(screen, math.max(inchesToScreen(pocket.Radius), 5), Theme.Warn, 2, 1.0, 0.2)
+                end
+            end
+        end
+
+        -- Trajetória do oponente
+        if Config.OppAim and seat and match.Turn ~= seat and sim.Settled then
+            local aim = match.Aim
+            if aim and (aim.Seat or 0) > 0 and aim.Seat ~= seat and not aim.Placing then
+                local dir = Vector2.new(aim.DirX or 0, aim.DirY or 0)
+                local cue = getCue(sim)
+                if dir.Magnitude > 1e-4 and cue and isActive(cue) then
+                    local start = cue.Position
+                    if match.BallInHand and aim.CueX then
+                        start = Vector2.new(aim.CueX, aim.CueY)
+                    end
+                    local prediction = predict("opp", sim, dir.Unit, aim.Power or 0,
+                        Vector2.new(aim.SpinX or 0, aim.SpinY or 0), frameKey or "")
+                    if prediction then
+                        local a = tableToScreen(start)
+                        local b = tableToScreen(prediction.Ghost or start)
+                        if a and b then
+                            drawLine(a, b, Theme.Enemy, 1.5, 0.35)
+                        end
+                        if prediction.Kind == "Ball" and prediction.Other and prediction.ObjectDirection then
+                            local object = sim.Balls[prediction.Other]
+                            if object then
+                                local length = Config.LongLines and Config.LineLength or (prediction.ObjectDistance or 40)
+                                local points, pocket = extendPath(object.Position, prediction.ObjectDirection, length)
+                                drawSplitPath(points, prediction.ObjectDistance, Theme.Enemy, 2, 0.25, 0.75)
+                                if pocket then
+                                    local screen, visible = tableToScreen(pocket.VisualCentre)
+                                    if visible then
+                                        drawCircle(screen, math.max(inchesToScreen(pocket.Radius), 5), Theme.Enemy, 2.2, 1.0, 0.2)
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        local cue = getCue(sim)
+        local state = input.State
+        if not Config.GodGuides or not (cue and isActive(cue) and sim.Settled)
+            or (state ~= "Aiming" and state ~= "Charging") then
+            Overlay.PowerTag.Visible = false
+            endDraw()
+            return
+        end
+
+        local ballScreenRadius = math.max(inchesToScreen(Constants.BallRadius), 3)
+
+        if Config.Highlight then
+            for _, ball in ipairs(getTargets(sim)) do
+                local screen, visible = tableToScreen(ball.Position)
+                if visible then
+                    drawCircle(screen, ballScreenRadius * 1.35, ball.Number == 8 and Theme.Warn or Theme.Good, 2, 1.0, 0.15)
+                end
+            end
+        end
+
+        local direction = input.Direction
+        if not direction or direction.Magnitude < 1e-4 then
+            Overlay.PowerTag.Visible = false
+            endDraw()
+            return
+        end
+        direction = direction.Unit
+        local power = math.max(input.Power or 0, 0)
+        local spin = (input.Hud and input.Hud.Spin) or Vector2.zero
+
+        local prediction = predict("self", sim, direction, power, spin, frameKey or "")
+        if not prediction then
+            Overlay.PowerTag.Visible = false
+            endDraw()
+            return
+        end
+
+        local cueScreen = tableToScreen(cue.Position)
+        local ghost = prediction.Ghost or cue.Position
+        local ghostScreen = tableToScreen(ghost)
+        if cueScreen and ghostScreen then
+            drawLine(cueScreen, ghostScreen, Theme.Cue, 2, 0.15)
+        end
+
+        if prediction.Kind == "Ball" and prediction.Other then
+            local object = sim.Balls[prediction.Other]
+            local color = isLegalFirst(prediction.Other) and Theme.Good or Theme.Bad
+            if ghostScreen then
+                drawCircle(ghostScreen, ballScreenRadius, color, 2, 1.0, 0.1)
+            end
+            if object and prediction.ObjectDirection and prediction.ObjectDistance then
+                local length = Config.LongLines and Config.LineLength or prediction.ObjectDistance
+                local points, pocket = extendPath(object.Position, prediction.ObjectDirection, length)
+                if Config.LongLines then
+                    drawSplitPath(points, prediction.ObjectDistance, color, 2.5, 0.1, 0.65)
+                    drawGhostChain(points, color, ballScreenRadius * 0.55, 6, 20)
+                else
+                    drawSplitPath(points, prediction.ObjectDistance, color, 2.5, 0.12, 1)
+                end
+                if pocket then
+                    local screen, visible = tableToScreen(pocket.VisualCentre)
+                    if visible then
+                        drawCircle(screen, math.max(inchesToScreen(pocket.Radius), 5), Theme.Good, 2.5, 1.0, 0.05)
+                    end
+                end
+            end
+            local cueDir, cueDist = cueDeflect(sim, direction, prediction, power)
+            if cueDir and cueDist and cueDist > 0.5 then
+                local length = Config.LongLines and Config.LineLength or cueDist
+                local points, pocket = extendPath(ghost, cueDir, length)
+                if Config.LongLines then
+                    drawSplitPath(points, cueDist, Theme.Deflect, 2, 0.15, 0.7)
+                    drawGhostChain(points, Theme.Deflect, ballScreenRadius * 0.5, 6, 20)
+                else
+                    drawSplitPath(points, cueDist, Theme.Deflect, 2, 0.2, 1)
+                end
+                if pocket then
+                    local screen, visible = tableToScreen(pocket.VisualCentre)
+                    if visible then
+                        drawCircle(screen, math.max(inchesToScreen(pocket.Radius), 5), Theme.Bad, 2.5, 1.0, 0.05)
+                    end
+                end
+            end
+        elseif ghostScreen and prediction.Kind ~= "None" then
+            drawCircle(ghostScreen, ballScreenRadius, Theme.Warn, 2, 1.0, 0.2)
+        end
+
+        local best = Solver.fresh(frameKey) and Solver.best or nil
+        local tag = Overlay.PowerTag
+        if best and best.PowerKey and best.Ghost then
+            local screen = tableToScreen(best.Ghost)
+            if screen then
+                tag.Position = UDim2.fromOffset(screen.X, screen.Y - 18)
+                tag.Text = (POWER_LABELS[best.PowerKey] or "MÁX.") .. " " .. math.floor((best.Power or 1) * 100) .. "%"
+                local color = Theme.Gold
+                if best.PowerKey == "SOFT" then
+                    color = Theme.Good
+                elseif best.PowerKey == "CTRL" then
+                    color = Theme.Accent
+                elseif best.PowerKey == "MED" then
+                    color = Theme.Warn
+                end
+                tag.TextColor3 = color
+                Overlay.PowerTagStroke.Color = color
+                tag.Visible = true
+            else
+                tag.Visible = false
+            end
+        else
+            tag.Visible = false
+        end
+
+        endDraw()
+    end
+
+    ----------------------------------------------------------------------
+    -- Interface (estilo WindUI)
+    ----------------------------------------------------------------------
+    local function new(className, props, parent)
+        local instance = Instance.new(className)
+        for key, value in pairs(props) do
+            instance[key] = value
+        end
+        if parent then
+            instance.Parent = parent
+        end
+        return instance
+    end
+
+    local function corner(instance, radius)
+        return new("UICorner", { CornerRadius = UDim.new(0, radius or 10) }, instance)
+    end
+
+    local function stroke(instance, color, thickness, transparency)
+        return new("UIStroke", {
+            Color = color or Theme.Border,
+            Thickness = thickness or 1,
+            Transparency = transparency or 0.4,
+            ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+        }, instance)
+    end
+
+    local function label(parent, text, size, color, font, props)
+        local instance = new("TextLabel", {
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            Text = text,
+            TextSize = size,
+            TextColor3 = color,
+            Font = font,
+            TextXAlignment = Enum.TextXAlignment.Left,
+        })
+        if props then
+            for key, value in pairs(props) do
+                instance[key] = value
+            end
+        end
+        instance.Parent = parent
+        return instance
+    end
+
+    local function tween(instance, duration, props, style)
+        TweenService:Create(instance, TweenInfo.new(duration, style or Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play()
+    end
+
+    local function gradient(parent, rotation)
+        return new("UIGradient", {
+            Color = ColorSequence.new(Theme.Accent, Theme.Accent2),
+            Rotation = rotation or 45,
+        }, parent)
+    end
+
+    local function isPointer(input)
+        return input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch
+    end
+
+    -- Gerenciador único de arrastos (janela, orbe e sliders)
+    local activeDrag
+    connect(UserInputService.InputChanged, function(input)
+        if activeDrag and (input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch) then
+            activeDrag.move(Vector2.new(input.Position.X, input.Position.Y))
+        end
+    end)
+    connect(UserInputService.InputEnded, function(input)
+        if activeDrag and isPointer(input) then
+            local finish = activeDrag.finish
+            activeDrag = nil
+            if finish then
+                finish()
+            end
+        end
+    end)
+
+    local function makeDraggable(handle, target)
+        local state = { moved = false }
+        connect(handle.InputBegan, function(input)
+            if not isPointer(input) then
+                return
+            end
+            local startPos = Vector2.new(input.Position.X, input.Position.Y)
+            local origin = target.Position
+            state.moved = false
+            activeDrag = {
+                move = function(pos)
+                    local delta = pos - startPos
+                    if delta.Magnitude > 6 then
+                        state.moved = true
+                    end
+                    if state.moved then
+                        target.Position = UDim2.new(origin.X.Scale, origin.X.Offset + delta.X,
+                            origin.Y.Scale, origin.Y.Offset + delta.Y)
+                    end
+                end,
+            }
+        end)
+        return state
+    end
+
+    local viewport = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+    local windowWidth = math.clamp(viewport.X - 24, 300, 540)
+    local windowHeight = math.clamp(viewport.Y - 40, 260, 380)
+    local sidebarWidth = windowWidth < 420 and 92 or 116
+
+    local gui = new("ScreenGui", {
+        Name = "AGNMenu",
+        ResetOnSpawn = false,
+        IgnoreGuiInset = true,
+        DisplayOrder = 100000,
+        ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+    }, playerGui)
+    UI.Gui = gui
+
+    -- Notificações
+    local toastHost = new("Frame", {
+        Name = "Avisos",
+        AnchorPoint = Vector2.new(0.5, 0),
+        Position = UDim2.new(0.5, 0, 0, 16),
+        Size = UDim2.fromOffset(290, 170),
+        BackgroundTransparency = 1,
+        ZIndex = 50,
+    }, gui)
+    new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, toastHost)
+    local toastQueue = {}
+    local toastOrder = 0
+
+    notify = function(title, body, color)
+        if not (toastHost and toastHost.Parent) then
+            return
+        end
+        while #toastQueue >= 3 do
+            local old = table.remove(toastQueue, 1)
+            if old.Parent then
+                old:Destroy()
+            end
+        end
+        toastOrder += 1
+        local card = new("CanvasGroup", {
+            Size = UDim2.new(1, 0, 0, 46),
+            BackgroundColor3 = Theme.Card,
+            BorderSizePixel = 0,
+            GroupTransparency = 1,
+            LayoutOrder = toastOrder,
+        }, toastHost)
+        corner(card, 10)
+        stroke(card, color or Theme.Accent, 1.2, 0.35)
+        local bar = new("Frame", {
+            Position = UDim2.new(0, 8, 0, 8),
+            Size = UDim2.new(0, 3, 1, -16),
+            BackgroundColor3 = color or Theme.Accent,
+            BorderSizePixel = 0,
+        }, card)
+        corner(bar, 2)
+        label(card, title, 13, Theme.Text, Enum.Font.GothamBold, {
+            Position = UDim2.new(0, 20, 0, 6), Size = UDim2.new(1, -28, 0, 18),
+        })
+        label(card, body, 11, Theme.Dim, Enum.Font.Gotham, {
+            Position = UDim2.new(0, 20, 0, 24), Size = UDim2.new(1, -28, 0, 16), TextTruncate = Enum.TextTruncate.AtEnd,
+        })
+        toastQueue[#toastQueue + 1] = card
+        tween(card, 0.2, { GroupTransparency = 0 })
+        task.delay(2.4, function()
+            if card.Parent then
+                tween(card, 0.25, { GroupTransparency = 1 })
+            end
+        end)
+        task.delay(2.7, function()
+            local index = table.find(toastQueue, card)
+            if index then
+                table.remove(toastQueue, index)
+            end
+            if card.Parent then
+                card:Destroy()
+            end
+        end)
+    end
+
+    -- Orbe flutuante
+    local orb = new("TextButton", {
+        Name = "Orbe",
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0, 36, 0.8, 0),
+        Size = UDim2.fromOffset(52, 52),
+        BackgroundColor3 = Theme.White,
+        AutoButtonColor = false,
+        Text = "AGN",
+        TextSize = 15,
+        Font = Enum.Font.GothamBlack,
+        TextColor3 = Theme.White,
+        BorderSizePixel = 0,
+    }, gui)
+    corner(orb, 26)
+    gradient(orb, 45)
+    local orbStroke = stroke(orb, Theme.White, 2, 0.55)
+    TweenService:Create(orbStroke, TweenInfo.new(1.6, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
+        { Transparency = 0.9, Thickness = 4 }):Play()
+    local orbDrag = makeDraggable(orb, orb)
+
+    -- Janela
+    local window = new("CanvasGroup", {
+        Name = "Janela",
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.5, 0, 0.5, 0),
+        Size = UDim2.fromOffset(windowWidth, windowHeight),
+        BackgroundColor3 = Theme.Bg,
+        BorderSizePixel = 0,
+        GroupTransparency = 1,
+        Visible = false,
+    }, gui)
+    corner(window, 14)
+    stroke(window, Theme.Border, 1.2, 0.2)
+    local windowScale = new("UIScale", { Scale = 0.94 }, window)
+
+    local header = new("Frame", {
+        Size = UDim2.new(1, 0, 0, 46),
+        BackgroundColor3 = Theme.Panel,
+        BorderSizePixel = 0,
+    }, window)
+    makeDraggable(header, window)
+
+    local logo = new("Frame", {
+        Position = UDim2.new(0, 12, 0.5, -15),
+        Size = UDim2.fromOffset(30, 30),
+        BackgroundColor3 = Theme.White,
+        BorderSizePixel = 0,
+    }, header)
+    corner(logo, 8)
+    gradient(logo, 45)
+    label(logo, "A", 17, Theme.White, Enum.Font.GothamBlack, {
+        Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center,
+    })
+    label(header, "AGN MENU", 15, Theme.Text, Enum.Font.GothamBold, {
+        Position = UDim2.new(0, 52, 0, 7), Size = UDim2.new(1, -110, 0, 18),
+    })
+    label(header, "Assistente de Sinuca • v8.0", 10, Theme.Dim, Enum.Font.Gotham, {
+        Position = UDim2.new(0, 52, 0, 25), Size = UDim2.new(1, -110, 0, 14),
+    })
+
+    local closeButton = new("TextButton", {
+        AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(1, -12, 0.5, 0),
+        Size = UDim2.fromOffset(28, 28),
+        BackgroundColor3 = Theme.Card,
+        AutoButtonColor = false,
+        Text = "✕",
+        TextSize = 12,
+        Font = Enum.Font.GothamBold,
+        TextColor3 = Theme.Dim,
+        BorderSizePixel = 0,
+    }, header)
+    corner(closeButton, 8)
+
+    local headerLine = new("Frame", {
+        AnchorPoint = Vector2.new(0, 1),
+        Position = UDim2.new(0, 0, 1, 0),
+        Size = UDim2.new(1, 0, 0, 2),
+        BackgroundColor3 = Theme.White,
+        BorderSizePixel = 0,
+    }, header)
+    gradient(headerLine, 0)
+
+    -- Shimmer: um único tween contínuo na GPU, sem atualizações por quadro
+    local shimmer = new("Frame", {
+        Size = UDim2.fromScale(1, 1),
+        BackgroundColor3 = Theme.White,
+        BorderSizePixel = 0,
+        Active = false,
+        ZIndex = 5,
+    }, header)
+    local shimmerGradient = new("UIGradient", {
+        Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 1),
+            NumberSequenceKeypoint.new(0.38, 1),
+            NumberSequenceKeypoint.new(0.5, 0.9),
+            NumberSequenceKeypoint.new(0.62, 1),
+            NumberSequenceKeypoint.new(1, 1),
+        }),
+        Rotation = 20,
+        Offset = Vector2.new(-1, 0),
+    }, shimmer)
+    local shimmerTween = TweenService:Create(shimmerGradient,
+        TweenInfo.new(2.4, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1, false, 1.6),
+        { Offset = Vector2.new(1, 0) })
+
+    local body = new("Frame", {
+        Position = UDim2.new(0, 0, 0, 46),
+        Size = UDim2.new(1, 0, 1, -46),
+        BackgroundTransparency = 1,
+    }, window)
+
+    local sidebar = new("Frame", {
+        Size = UDim2.new(0, sidebarWidth, 1, 0),
+        BackgroundColor3 = Theme.Panel,
+        BorderSizePixel = 0,
+    }, body)
+    new("UIPadding", {
+        PaddingTop = UDim.new(0, 8), PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8),
+    }, sidebar)
+    new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, sidebar)
+    label(sidebar, "feito com carinho por doinieate", 9, Theme.Dim, Enum.Font.Gotham, {
+        AnchorPoint = Vector2.new(0, 1),
+        Position = UDim2.new(0, 0, 1, -4),
+        Size = UDim2.new(1, 0, 0, 24),
+        TextWrapped = true,
+        LayoutOrder = 100,
+        Visible = false,
+    })
+
+    local content = new("Frame", {
+        Position = UDim2.new(0, sidebarWidth, 0, 0),
+        Size = UDim2.new(1, -sidebarWidth, 1, 0),
+        BackgroundTransparency = 1,
+    }, body)
+
+    -- Faixa de status
+    local statusBar = new("Frame", {
+        Position = UDim2.new(0, 8, 0, 8),
+        Size = UDim2.new(1, -16, 0, 26),
+        BackgroundTransparency = 1,
+    }, content)
+    new("UIListLayout", {
+        FillDirection = Enum.FillDirection.Horizontal,
+        Padding = UDim.new(0, 6),
+        SortOrder = Enum.SortOrder.LayoutOrder,
+    }, statusBar)
+    local function makeChip(order)
+        local chip = new("Frame", {
+            Size = UDim2.new(0.333, -4, 1, 0),
+            BackgroundColor3 = Theme.Card,
+            BorderSizePixel = 0,
+            LayoutOrder = order,
+        }, statusBar)
+        corner(chip, 8)
+        stroke(chip, Theme.Border, 1, 0.55)
+        return label(chip, "—", 10, Theme.Dim, Enum.Font.GothamBold, {
+            Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center,
+        })
+    end
+    local chipTurn, chipGroup, chipBalls = makeChip(1), makeChip(2), makeChip(3)
+
+    local tabs = {}
+    local selectedTab
+    local tabOrder = 0
+
+    local function selectTab(tab)
+        selectedTab = tab
+        for _, other in ipairs(tabs) do
+            local active = other == tab
+            other.page.Visible = active
+            tween(other.button, 0.15, {
+                BackgroundTransparency = active and 0 or 1,
+                TextColor3 = active and Theme.Text or Theme.Dim,
+            })
+            other.indicator.Visible = active
+        end
+    end
+
+    local function createTab(name)
+        tabOrder += 1
+        local tab = {}
+
+        local button = new("TextButton", {
+            Size = UDim2.new(1, 0, 0, 34),
+            BackgroundColor3 = Theme.Card,
+            BackgroundTransparency = 1,
+            AutoButtonColor = false,
+            Text = name,
+            TextSize = 12,
+            Font = Enum.Font.GothamBold,
+            TextColor3 = Theme.Dim,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            BorderSizePixel = 0,
+            LayoutOrder = tabOrder,
+        }, sidebar)
+        corner(button, 8)
+        new("UIPadding", { PaddingLeft = UDim.new(0, 14) }, button)
+        local indicator = new("Frame", {
+            AnchorPoint = Vector2.new(0, 0.5),
+            Position = UDim2.new(0, -10, 0.5, 0),
+            Size = UDim2.fromOffset(3, 16),
+            BackgroundColor3 = Theme.Accent,
+            BorderSizePixel = 0,
+            Visible = false,
+        }, button)
+        corner(indicator, 2)
+
+        local page = new("ScrollingFrame", {
+            Position = UDim2.new(0, 0, 0, 40),
+            Size = UDim2.new(1, 0, 1, -40),
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            ScrollBarThickness = 3,
+            ScrollBarImageColor3 = Theme.Accent,
+            CanvasSize = UDim2.new(),
+            AutomaticCanvasSize = Enum.AutomaticSize.Y,
+            Visible = false,
+        }, content)
+        new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, page)
+        new("UIPadding", {
+            PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 10),
+            PaddingTop = UDim.new(0, 2), PaddingBottom = UDim.new(0, 10),
+        }, page)
+
+        tab.button, tab.page, tab.indicator = button, page, indicator
+        local order = 0
+        local function nextOrder()
+            order += 1
+            return order
+        end
+
+        function tab.section(text)
+            local holder = new("Frame", {
+                Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1, LayoutOrder = nextOrder(),
+            }, page)
+            label(holder, string.upper(text), 10, Theme.Accent, Enum.Font.GothamBold, {
+                Position = UDim2.new(0, 2, 0, 4), Size = UDim2.new(1, -4, 1, -4),
+            })
+        end
+
+        function tab.paragraph(text)
+            local card = new("Frame", {
+                Size = UDim2.new(1, 0, 0, 0),
+                AutomaticSize = Enum.AutomaticSize.Y,
+                BackgroundColor3 = Theme.Card,
+                BorderSizePixel = 0,
+                LayoutOrder = nextOrder(),
+            }, page)
+            corner(card, 10)
+            stroke(card, Theme.Border, 1, 0.6)
+            new("UIPadding", {
+                PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12),
+                PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10),
+            }, card)
+            label(card, text, 11, Theme.Dim, Enum.Font.Gotham, {
+                Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true,
+                TextYAlignment = Enum.TextYAlignment.Top,
+            })
+        end
+
+        function tab.toggle(title, description, initial, callback)
+            local card = new("Frame", {
+                Size = UDim2.new(1, 0, 0, 48), BackgroundColor3 = Theme.Card,
+                BorderSizePixel = 0, LayoutOrder = nextOrder(),
+            }, page)
+            corner(card, 10)
+            stroke(card, Theme.Border, 1, 0.6)
+            label(card, title, 12, Theme.Text, Enum.Font.GothamBold, {
+                Position = UDim2.new(0, 14, 0, 8), Size = UDim2.new(1, -80, 0, 16),
+            })
+            label(card, description or "", 10, Theme.Dim, Enum.Font.Gotham, {
+                Position = UDim2.new(0, 14, 0, 26), Size = UDim2.new(1, -80, 0, 14),
+                TextTruncate = Enum.TextTruncate.AtEnd,
+            })
+            local state = initial
+            local track = new("Frame", {
+                AnchorPoint = Vector2.new(1, 0.5),
+                Position = UDim2.new(1, -12, 0.5, 0),
+                Size = UDim2.fromOffset(44, 22),
+                BackgroundColor3 = state and Theme.Accent or Theme.CardHover,
+                BorderSizePixel = 0,
+            }, card)
+            corner(track, 11)
+            local knob = new("Frame", {
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = state and UDim2.new(1, -12, 0.5, 0) or UDim2.new(0, 12, 0.5, 0),
+                Size = UDim2.fromOffset(16, 16),
+                BackgroundColor3 = Theme.White,
+                BorderSizePixel = 0,
+            }, track)
+            corner(knob, 8)
+            local hit = new("TextButton", {
+                Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "", ZIndex = 3,
+            }, card)
+            connect(hit.Activated, function()
+                state = not state
+                tween(track, 0.18, { BackgroundColor3 = state and Theme.Accent or Theme.CardHover })
+                tween(knob, 0.2, {
+                    Position = state and UDim2.new(1, -12, 0.5, 0) or UDim2.new(0, 12, 0.5, 0),
+                }, Enum.EasingStyle.Back)
+                callback(state)
+            end)
+        end
+
+        function tab.slider(title, minValue, maxValue, initial, decimals, suffix, callback)
+            local card = new("Frame", {
+                Size = UDim2.new(1, 0, 0, 56), BackgroundColor3 = Theme.Card,
+                BorderSizePixel = 0, LayoutOrder = nextOrder(),
+            }, page)
+            corner(card, 10)
+            stroke(card, Theme.Border, 1, 0.6)
+            local factor = 10 ^ (decimals or 0)
+            local function format(value)
+                return tostring(math.floor(value * factor + 0.5) / factor) .. (suffix or "")
+            end
+            label(card, title, 12, Theme.Text, Enum.Font.GothamBold, {
+                Position = UDim2.new(0, 14, 0, 7), Size = UDim2.new(0.6, 0, 0, 16),
+            })
+            local valueLabel = label(card, format(initial), 12, Theme.Accent, Enum.Font.GothamBold, {
+                AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 7),
+                Size = UDim2.new(0.35, 0, 0, 16), TextXAlignment = Enum.TextXAlignment.Right,
+            })
+            local track = new("Frame", {
+                Position = UDim2.new(0, 14, 0, 34), Size = UDim2.new(1, -28, 0, 6),
+                BackgroundColor3 = Theme.CardHover, BorderSizePixel = 0,
+            }, card)
+            corner(track, 3)
+            local ratio = math.clamp((initial - minValue) / (maxValue - minValue), 0, 1)
+            local fill = new("Frame", {
+                Size = UDim2.new(ratio, 0, 1, 0), BackgroundColor3 = Theme.Accent, BorderSizePixel = 0,
+            }, track)
+            corner(fill, 3)
+            local knob = new("Frame", {
+                AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(ratio, 0, 0.5, 0),
+                Size = UDim2.fromOffset(14, 14), BackgroundColor3 = Theme.White, BorderSizePixel = 0,
+            }, track)
+            corner(knob, 7)
+
+            local function setFromX(x)
+                local r = math.clamp((x - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
+                local value = minValue + (maxValue - minValue) * r
+                fill.Size = UDim2.new(r, 0, 1, 0)
+                knob.Position = UDim2.new(r, 0, 0.5, 0)
+                valueLabel.Text = format(value)
+                callback(value)
+            end
+
+            local hit = new("TextButton", {
+                Position = UDim2.new(0, 0, 0, 22), Size = UDim2.new(1, 0, 0, 34),
+                BackgroundTransparency = 1, Text = "",
+            }, card)
+            connect(hit.InputBegan, function(input)
+                if not isPointer(input) then
+                    return
+                end
+                page.ScrollingEnabled = false
+                setFromX(input.Position.X)
+                activeDrag = {
+                    move = function(pos) setFromX(pos.X) end,
+                    finish = function() page.ScrollingEnabled = true end,
+                }
+            end)
+        end
+
+        function tab.dropdown(title, description, options, initial, callback)
+            local collapsed = 50
+            local expanded = collapsed + #options * 32 + 10
+            local card = new("Frame", {
+                Size = UDim2.new(1, 0, 0, collapsed), BackgroundColor3 = Theme.Card,
+                BorderSizePixel = 0, ClipsDescendants = true, LayoutOrder = nextOrder(),
+            }, page)
+            corner(card, 10)
+            stroke(card, Theme.Border, 1, 0.6)
+            label(card, title, 12, Theme.Text, Enum.Font.GothamBold, {
+                Position = UDim2.new(0, 14, 0, 9), Size = UDim2.new(0.5, 0, 0, 16),
+            })
+            label(card, description or "", 10, Theme.Dim, Enum.Font.Gotham, {
+                Position = UDim2.new(0, 14, 0, 27), Size = UDim2.new(0.5, 0, 0, 14),
+                TextTruncate = Enum.TextTruncate.AtEnd,
+            })
+            local valueLabel = label(card, "", 11, Theme.Accent, Enum.Font.GothamBold, {
+                AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0, collapsed / 2),
+                Size = UDim2.new(0.45, 0, 0, 18), TextXAlignment = Enum.TextXAlignment.Right,
+            })
+            local head = new("TextButton", {
+                Size = UDim2.new(1, 0, 0, collapsed), BackgroundTransparency = 1, Text = "", ZIndex = 3,
+            }, card)
+            local list = new("Frame", {
+                Position = UDim2.new(0, 8, 0, collapsed), Size = UDim2.new(1, -16, 0, #options * 32),
+                BackgroundTransparency = 1,
+            }, card)
+            new("UIListLayout", { Padding = UDim.new(0, 2) }, list)
+
+            local optionButtons = {}
+            local open = false
+            local function setValue(value)
+                for _, entry in ipairs(optionButtons) do
+                    local active = entry.value == value
+                    entry.button.BackgroundColor3 = active and Theme.Accent or Theme.CardHover
+                    entry.button.TextColor3 = active and Theme.White or Theme.Text
+                    if active then
+                        valueLabel.Text = entry.text .. "  ▾"
+                    end
+                end
+            end
+            for _, option in ipairs(options) do
+                local optionButton = new("TextButton", {
+                    Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = Theme.CardHover,
+                    AutoButtonColor = false, Text = option[1], TextSize = 11, Font = Enum.Font.GothamBold,
+                    TextColor3 = Theme.Text, BorderSizePixel = 0,
+                }, list)
+                corner(optionButton, 7)
+                optionButtons[#optionButtons + 1] = { value = option[2], text = option[1], button = optionButton }
+                connect(optionButton.Activated, function()
+                    setValue(option[2])
+                    open = false
+                    tween(card, 0.18, { Size = UDim2.new(1, 0, 0, collapsed) })
+                    callback(option[2])
+                end)
+            end
+            setValue(initial)
+            connect(head.Activated, function()
+                open = not open
+                tween(card, 0.2, { Size = UDim2.new(1, 0, 0, open and expanded or collapsed) })
+            end)
+        end
+
+        function tab.buttons(definitions)
+            local row = new("Frame", {
+                Size = UDim2.new(1, 0, 0, 38), BackgroundTransparency = 1, LayoutOrder = nextOrder(),
+            }, page)
+            new("UIListLayout", {
+                FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6),
+                SortOrder = Enum.SortOrder.LayoutOrder,
+            }, row)
+            local count = #definitions
+            for index, definition in ipairs(definitions) do
+                local primary = definition.primary
+                local button = new("TextButton", {
+                    Size = UDim2.new(1 / count, -((count - 1) * 6) / count, 1, 0),
+                    BackgroundColor3 = primary and Theme.Accent or Theme.Card,
+                    AutoButtonColor = false,
+                    Text = definition.text,
+                    TextSize = 12,
+                    Font = Enum.Font.GothamBold,
+                    TextColor3 = definition.color or Theme.White,
+                    BorderSizePixel = 0,
+                    LayoutOrder = index,
+                }, row)
+                corner(button, 10)
+                if not primary then
+                    stroke(button, Theme.Border, 1, 0.4)
+                end
+                connect(button.Activated, function()
+                    tween(button, 0.08, { BackgroundTransparency = 0.25 })
+                    task.delay(0.1, function()
+                        if button.Parent then
+                            tween(button, 0.15, { BackgroundTransparency = 0 })
+                        end
+                    end)
+                    definition.callback()
+                end)
+            end
+        end
+
+        connect(button.Activated, function() selectTab(tab) end)
+        tabs[#tabs + 1] = tab
+        return tab
+    end
+
+    -- Abrir / fechar
+    local windowOpen = false
+    local closeToken = 0
+    UI.isOpen = function() return windowOpen end
+    UI.setOpen = function(open)
+        windowOpen = open
+        closeToken += 1
+        local token = closeToken
+        if open then
+            window.Visible = true
+            tween(window, 0.25, { GroupTransparency = 0 }, Enum.EasingStyle.Quart)
+            tween(windowScale, 0.25, { Scale = 1 }, Enum.EasingStyle.Quart)
+            shimmerTween:Play()
+        else
+            tween(window, 0.2, { GroupTransparency = 1 }, Enum.EasingStyle.Quart)
+            tween(windowScale, 0.2, { Scale = 0.94 }, Enum.EasingStyle.Quart)
+            shimmerTween:Pause()
+            task.delay(0.22, function()
+                if closeToken == token and window.Parent then
+                    window.Visible = false
+                end
+            end)
+        end
+    end
+    connect(closeButton.Activated, function() UI.setOpen(false) end)
+    connect(orb.Activated, function()
+        if orbDrag.moved then
+            return
+        end
+        UI.setOpen(not windowOpen)
+    end)
+
+    ----------------------------------------------------------------------
+    -- Abas e componentes
+    ----------------------------------------------------------------------
+    local aimTab = createTab("Mira")
+    aimTab.section("Alvo e efeito")
+    aimTab.dropdown("Grupo alvo", "Quais bolas são suas", {
+        { "Automático", "Auto" },
+        { "Lisas (1-7)", "Solid" },
+        { "Listradas (9-15)", "Stripe" },
+    }, Config.GroupOverride, function(value)
+        Config.GroupOverride = value
+        Solver.request(true)
+    end)
+    aimTab.dropdown("Efeito na bola", "Ponto de contato na branca", {
+        { "Centro", "Center" },
+        { "Topo (seguir)", "Follow" },
+        { "Baixo (puxar)", "Draw" },
+        { "Esquerda", "Left" },
+        { "Direita", "Right" },
+    }, Config.SpinPreset, function(value) Actions.setSpin(value) end)
+
+    aimTab.section("Mira assistida")
+    aimTab.toggle("Guias de mira", "Trajetória calculada pelo motor", Config.GodGuides, function(on) Config.GodGuides = on end)
+    aimTab.toggle("Linhas longas", "Reflexões nas tabelas", Config.LongLines, function(on) Config.LongLines = on end)
+    aimTab.slider("Comprimento das linhas", 60, 400, Config.LineLength, 0, " pol", function(v) Config.LineLength = v end)
+    aimTab.toggle("Assistência de mira", "Ajuste magnético suave", Config.AimAssist, function(on)
+        Config.AimAssist = on
+        if not on then
+            Actions.releaseAim()
+        end
+    end)
+    aimTab.toggle("Mira fixa", "Trava na melhor tacada", Config.StickyAim, function(on)
+        Config.StickyAim = on
+        if on then
+            Solver.request(true)
+        else
+            Actions.releaseAim()
+        end
+    end)
+    aimTab.buttons({
+        { text = "Travar mira", callback = function() task.spawn(Actions.snapAim) end },
+        {
+            text = "Tacada ideal", primary = true,
+            callback = function()
+                task.spawn(function()
+                    local ok, reason = Actions.shootBest()
+                    if not ok then
+                        notify("Falha na tacada", reason or "Erro desconhecido", Theme.Bad)
+                    end
+                end)
+            end,
+        },
+    })
+
+    local autoTab = createTab("Automático")
+    autoTab.section("Jogo automático")
+    autoTab.toggle("Jogar sozinho", "Executa as tacadas automaticamente", Config.AutoPlay, function(on)
+        Config.AutoPlay = on
+        notify("Jogo automático", on and "Ativado" or "Desativado", on and Theme.Good or Theme.Dim)
+    end)
+    autoTab.slider("Tempo de reação", 0.3, 3, Config.AutoDelay, 1, " s", function(v) Config.AutoDelay = v end)
+    autoTab.toggle("Posicionar bola automático", "Bola na mão no melhor ponto", Config.AutoPlaceBIH, function(on)
+        Config.AutoPlaceBIH = on
+    end)
+    autoTab.buttons({
+        {
+            text = "Posicionar melhor ponto",
+            callback = function()
+                task.spawn(function()
+                    local ok, reason = Actions.placeBest()
+                    if not ok then
+                        notify("Posicionamento", reason or "Erro desconhecido", Theme.Warn)
+                    end
+                end)
+            end,
+        },
+    })
+    autoTab.paragraph("O cálculo escolhe as tacadas mais promissoras, simula a física de cada uma com três níveis de força e executa a melhor. Se a bola 8 não for segura, joga uma defesa.")
+
+    local visualTab = createTab("Visual")
+    visualTab.section("Guias")
+    visualTab.slider("Opacidade das guias", 0.1, 1, Config.GuideOpacity, 2, "x", function(v) Config.GuideOpacity = v end)
+    visualTab.toggle("Marcadores de caçapa", "Anéis nas bocas da mesa", Config.PocketMarkers, function(on) Config.PocketMarkers = on end)
+    visualTab.toggle("Destacar minhas bolas", "Anel nos alvos válidos", Config.Highlight, function(on) Config.Highlight = on end)
+    visualTab.section("Adversário")
+    visualTab.toggle("Trajetória do oponente", "Mostra a jogada planejada", Config.OppAim, function(on) Config.OppAim = on end)
+
+    local systemTab = createTab("Sistema")
+    systemTab.section("Atalhos (teclado)")
+    systemTab.paragraph("Shift direito: abrir ou fechar o menu\nT: travar a mira\nG: tacada ideal\nB: posicionar a bola branca")
+    systemTab.section("Gerenciar")
+    systemTab.buttons({
+        { text = "Descarregar AGN MENU", color = Theme.Bad, callback = function() _G.__AGN_POOL.Unload() end },
+    })
+
+    selectTab(aimTab)
+    UI.ToastHost = toastHost
+
+    ----------------------------------------------------------------------
+    -- Atualizações por quadro
+    ----------------------------------------------------------------------
+    local statusClock = 0
+    local function updateStatus()
+        local input = Live.Input
+        if not input then
+            chipTurn.Text, chipTurn.TextColor3 = "AGUARDANDO", Theme.Dim
+            chipGroup.Text, chipGroup.TextColor3 = "—", Theme.Dim
+            chipBalls.Text = "—"
+            return
+        end
+        local myTurn = isMyTurn()
+        chipTurn.Text = myTurn and "SUA VEZ" or "ADVERSÁRIO"
+        chipTurn.TextColor3 = myTurn and Theme.Good or Theme.Warn
+        local group = getMyGroup()
+        chipGroup.Text = group == "Solid" and "LISAS" or (group == "Stripe" and "LISTRADAS" or "MESA ABERTA")
+        chipGroup.TextColor3 = group == "Solid" and Theme.Warn or (group == "Stripe" and Theme.Accent or Theme.Dim)
+        local sim = input.Simulation
+        if sim then
+            local solids, stripes = 0, 0
+            for n = 1, 15 do
+                if isActive(sim.Balls[n]) then
+                    if n < 8 then
+                        solids += 1
+                    elseif n > 8 then
+                        stripes += 1
+                    end
+                end
+            end
+            chipBalls.Text = string.format("●%d  ◍%d", solids, stripes)
+        end
+    end
+
+    local assistActive = false
+    local lastMouse
+
+    local function releaseAssist()
+        if assistActive then
+            assistActive = false
+            Actions.releaseAim()
+        end
+    end
+
+    local Auto = { busy = false, placed = false, turnKey = nil, cooldown = 0 }
+
+    local function stickyStep()
+        if not Config.StickyAim then
+            return
+        end
+        local input = Live.Input
+        if not (input and input.State == "Aiming") then
+            return
+        end
+        local best = Solver.fresh(frameKey) and Solver.best or nil
+        if best then
+            Actions.aimAt(best.Dir, true)
+        end
+    end
+
+    local function aimAssistStep(dt)
+        if not Config.AimAssist or Config.StickyAim or Actions.aimAnimating() or Auto.busy then
+            releaseAssist()
+            return
+        end
+        local input = Live.Input
+        if not (input and input.State == "Aiming") or not isMyTurn() then
+            releaseAssist()
+            return
+        end
+        local current = input.Direction
+        if not current or current.Magnitude < 1e-4 then
+            return
+        end
+        current = current.Unit
+        local best = Solver.fresh(frameKey) and Solver.best or nil
+        if not (best and best.Dir) then
+            return
+        end
+        local angle = math.acos(math.clamp(current:Dot(best.Dir), -1, 1))
+        if angle > math.rad(12) then
+            releaseAssist()
+            return
+        end
+        local mouse = UserInputService:GetMouseLocation()
+        local moved = lastMouse and (mouse - lastMouse).Magnitude or 0
+        lastMouse = mouse
+        if moved > 4 then
+            releaseAssist()
+            return
+        end
+        local sign = (current.X * best.Dir.Y - current.Y * best.Dir.X) >= 0 and 1 or -1
+        if angle < 0.005 then
+            input.Direction = best.Dir
+        else
+            local step = math.clamp(angle * dt * 7, 0.002, angle)
+            local theta = math.atan2(current.Y, current.X) + sign * step
+            input.Direction = Vector2.new(math.cos(theta), math.sin(theta))
+        end
+        input.AimLocked = true
+        assistActive = true
+    end
+
+    local function aimAnimStep()
+        if not anim then
+            return
+        end
+        local input = Live.Input
+        if not input then
+            anim = nil
+            return
+        end
+        local t = math.clamp((os.clock() - anim.start) / anim.duration, 0, 1)
+        local eased = 1 - (1 - t) ^ 3
+        local theta = anim.base + anim.turn * anim.total * eased
+        input.Direction = Vector2.new(math.cos(theta), math.sin(theta))
+        if t >= 1 then
+            anim = nil
+        end
+    end
+
+    local function autoShot(fromBallInHand)
+        task.wait(math.max(Config.AutoDelay, 0.25))
+        if not alive then
+            return
+        end
+        local input = Live.Input
+        local state = input and input.State
+        if not (Config.AutoPlay and input and (state == "Aiming" or (state == "BallInHand" and fromBallInHand))) then
+            return
+        end
+        local shot = Solver.await()
+        if not shot then
+            return
+        end
+
+        if shot.Ball and shot.Ball.Number == 8 and shot.Kind ~= "safety" then
+            local sim = input.Simulation
+            local spin = (input.Hud and input.Hud.Spin) or Vector2.zero
+            local result = simulate(sim, shot.Dir, shot.Power, spin, shot.Ball)
+            if not result or not result.TargetPotted or result.CuePotted then
+                notify("Defesa", "Tacada da bola 8 insegura • jogando defesa", Theme.Warn)
+                local cue = getCue(sim)
+                shot = cue and findSafety(sim, cue, spin, getTargets(sim), function() return not alive end) or nil
+                if not shot then
+                    return
+                end
+            end
+        end
+
+        Actions.aimSmooth(shot.Dir, 0.28)
+        local started = os.clock()
+        while alive and Actions.aimAnimating() and os.clock() - started < 1.0 do
+            task.wait(0.02)
+        end
+        task.wait(0.08)
+        local live = Live.Input
+        if alive and live and (live.State == "Aiming" or (fromBallInHand and live.State == "BallInHand")) then
+            if Actions.fire(shot.Dir, shot.Power) then
+                Auto.cooldown = os.clock() + 1.5
+            end
+        end
+        Actions.releaseAim()
+    end
+
+    local function automationStep()
+        local input = Live.Input
+        if not input then
+            return
+        end
+        local state = input.State
+        local myTurn, match, seat = isMyTurn()
+
+        local turnKey = match and (tostring(match.ShotIndex) .. ":" .. tostring(match.Turn)) or nil
+        if turnKey ~= Auto.turnKey then
+            Auto.turnKey = turnKey
+            Auto.placed = false
+            Solver.invalidate()
+        end
+
+        -- Garante uma solução fresca para a mira atual
+        if myTurn and (state == "Aiming" or state == "Charging")
+            and (Config.GodGuides or Config.AimAssist or Config.StickyAim or Config.AutoPlay)
+            and frameKey and not Solver.fresh(frameKey) then
+            if not Solver.solving or Solver.solvingKey ~= frameKey then
+                Solver.request(false)
+            end
+        end
+
+        if state == "BallInHand" and Config.AutoPlaceBIH and not Auto.placed and myTurn then
+            Auto.placed = true
+            task.spawn(function()
+                task.wait(0.2)
+                if alive and Live.Input and Live.Input.State == "BallInHand" then
+                    Actions.placeBest()
+                    task.wait(0.1)
+                    Solver.request(true)
+                end
+            end)
+        end
+
+        if Config.AutoPlay and myTurn and not Auto.busy and os.clock() > Auto.cooldown
+            and (state == "Aiming" or (state == "BallInHand" and Auto.placed)) then
+            Auto.busy = true
+            local fromBallInHand = state == "BallInHand"
+            task.spawn(function()
+                local ok, err = pcall(autoShot, fromBallInHand)
+                Auto.busy = false
+                if not ok then
+                    Solver.lastError = tostring(err)
+                end
+            end)
+        end
+    end
+
+    local frameErrorShown = false
+    connect(RunService.RenderStepped, function(dt)
+        frameId += 1
+        local ok, err = pcall(function()
+            frameKey = currentKey()
+            renderGuides()
+            aimAnimStep()
+            stickyStep()
+            aimAssistStep(dt)
+            automationStep()
+            if windowOpen and os.clock() - statusClock > 0.25 then
+                statusClock = os.clock()
+                updateStatus()
+            end
+        end)
+        if not ok then
+            Solver.lastError = tostring(err)
+            if not frameErrorShown then
+                frameErrorShown = true
+                notify("Erro interno", "Uma atualização falhou; o menu continua ativo", Theme.Bad)
+            end
+        end
+    end)
+
+    ----------------------------------------------------------------------
+    -- Atalhos
+    ----------------------------------------------------------------------
+    connect(UserInputService.InputBegan, function(input, processed)
+        if processed then
+            return
+        end
+        local key = input.KeyCode
+        if key == Enum.KeyCode.RightShift then
+            UI.setOpen(not windowOpen)
+        elseif key == Enum.KeyCode.T then
+            task.spawn(Actions.snapAim)
+        elseif key == Enum.KeyCode.G then
+            task.spawn(Actions.shootBest)
+        elseif key == Enum.KeyCode.B then
+            task.spawn(Actions.placeBest)
+        end
+    end)
+
+    ----------------------------------------------------------------------
+    -- Descarregar
+    ----------------------------------------------------------------------
+    local unloaded = false
+    local function Unload()
+        if unloaded then
+            return
+        end
+        unloaded = true
+        alive = false
+        Solver.invalidate()
+        Actions.releaseAim()
+        shimmerTween:Cancel()
+        for _, connection in ipairs(connections) do
+            connection:Disconnect()
+        end
+        table.clear(connections)
+        uninstallHooks()
+        if gui then
+            gui:Destroy()
+        end
+        if Overlay.Gui then
+            Overlay.Gui:Destroy()
+        end
+        _G.__AGN_POOL = nil
+    end
+
+    _G.__AGN_POOL = {
+        Unload = Unload,
+        Config = Config,
+        Solver = Solver,
+        Actions = Actions,
+        Live = Live,
+        UI = UI,
+    }
+
+    notify("AGN MENU", "Carregado • toque no orbe para abrir", Theme.Accent)
 end
-onKill(function() for K in pairs(live) do K.clean() end end)
 
--- troca de roupa (restaura ao soltar o item)
-local function outfit(K, cfg)
-	local c = K.c
-	local bc = c:FindFirstChildOfClass("BodyColors")
-	local made = false
-	if not bc then bc = Instance.new("BodyColors"); bc.Parent = c; made = true end
-	local old = {HeadColor3 = bc.HeadColor3, TorsoColor3 = bc.TorsoColor3, LeftArmColor3 = bc.LeftArmColor3,
-		RightArmColor3 = bc.RightArmColor3, LeftLegColor3 = bc.LeftLegColor3, RightLegColor3 = bc.RightLegColor3}
-	local cloth = {}
-	for _, o in ipairs(c:GetChildren()) do
-		if o:IsA("Shirt") or o:IsA("Pants") or o:IsA("ShirtGraphic") then cloth[#cloth + 1] = o; o.Parent = nil end
-	end
-	local head = c:FindFirstChild("Head")
-	local face = head and head:FindFirstChild("face")
-	if face then face.Transparency = 1 end
-	if cfg.head then bc.HeadColor3 = cfg.head end
-	bc.TorsoColor3, bc.LeftArmColor3, bc.RightArmColor3 = cfg.torso, cfg.arms, cfg.arms
-	bc.LeftLegColor3, bc.RightLegColor3 = cfg.legs, cfg.legs
-	K.add(function()
-		if made then bc:Destroy() else for k, v in pairs(old) do bc[k] = v end end
-		for _, o in ipairs(cloth) do o.Parent = c end
-		if face then face.Transparency = 0 end
-	end)
-end
-
-local function feet(c)
-	local r = {}
-	for _, n in ipairs({"LeftFoot", "RightFoot"}) do
-		local p = c:FindFirstChild(n); if p then r[#r + 1] = {p = p, h = p.Size.Y, y = 0} end
-	end
-	if #r == 0 then
-		for _, n in ipairs({"Left Leg", "Right Leg"}) do
-			local p = c:FindFirstChild(n); if p then r[#r + 1] = {p = p, h = 0.8, y = -(p.Size.Y / 2 - 0.4)} end
-		end
-	end
-	return r
-end
-
--- raio da mira
-local function aim(K, dist)
-	local r = mouse.UnitRay
-	local res = Workspace:Raycast(r.Origin, r.Direction * (dist or 250), K.rp)
-	return res, res and res.Position or (r.Origin + r.Direction * 80)
-end
-
------------------------------------------------------------------- efeitos de mundo
-local function bolt(a, b, col)
-	local n = math.clamp(math.floor((b - a).Magnitude / 3.5), 6, 20)
-	local pts = {a}
-	for i = 1, n - 1 do pts[#pts + 1] = a + (b - a) * (i / n) + Vector3.new(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)) * 1.3 end
-	pts[#pts + 1] = b
-	local f = new("Folder", {}, junk)
-	local function seg(p1, p2, th, c, tr)
-		local s = wpart(Vector3.new((p2 - p1).Magnitude, th, th), c, M.Neon, {Shape = Enum.PartType.Cylinder, CFrame = dirCF(p1, p2), Transparency = tr, Parent = f})
-		tw(s, 0.35, {Transparency = 1, Size = Vector3.new(s.Size.X, th * 0.3, th * 0.3)})
-	end
-	for i = 1, #pts - 1 do seg(pts[i], pts[i + 1], 0.38, col, 0.4); seg(pts[i], pts[i + 1], 0.12, WHT, 0) end
-	for _ = 1, 2 do
-		local q = pts[math.random(2, #pts - 1)]
-		for _ = 1, 3 do local nq = q + Vector3.new(rnd(-3, 3), rnd(-3, 3), rnd(-3, 3)); seg(q, nq, 0.14, col, 0.3); q = nq end
-	end
-	local e = wpart(Vector3.one * 0.5, col, M.Neon, {Transparency = 1, Position = b, Parent = f})
-	local l = new("PointLight", {Color = col, Range = 26, Brightness = 6}, e); tw(l, 0.35, {Brightness = 0})
-	new("ParticleEmitter", {Speed = NumberRange.new(20, 40), SpreadAngle = Vector2.new(180, 180), Lifetime = NumberRange.new(0.3, 0.5),
-		Size = NumberSequence.new(0.5, 0), LightEmission = 1, Color = ColorSequence.new(col), Rate = 0}, e):Emit(24)
-	Debris:AddItem(f, 0.7)
-	shake(0.25)
-end
-
-local sprayF
-local sprays = {}
-local function doSpray(K, mode, text)
-	if os.clock() - K.last < 0.4 then return end
-	K.last = os.clock()
-	local res = aim(K, 220)
-	K.hue = (K.hue + 0.13) % 1
-	local col = Color3.fromHSV(K.hue, 0.85, 1)
-	if K.label then tw(K.label, 0.3, {Color = col}) end
-	if K.mist then K.mist.Color = ColorSequence.new(col); K.mist:Emit(28) end
-	if not res then return end
-	if not sprayF or not sprayF.Parent then sprayF = new("Folder", {Name = "AngelSprays"}, Workspace) end
-	local n, pos = res.Normal, res.Position
-	local up = math.abs(n.Y) > 0.9 and Vector3.zAxis or Vector3.yAxis
-	local base = CFrame.lookAt(pos + n * 0.03, pos + n * 1.03, up)
-	K.rp.FilterDescendantsInstances = {K.c, sprayF}
-	local function reg(i) sprays[#sprays + 1] = i; if #sprays > 100 then local o = table.remove(sprays, 1); if o and o.Parent then o:Destroy() end end end
-	local mp = wpart(Vector3.one * 0.2, col, M.Neon, {Transparency = 1, Position = pos + n * 0.4, Parent = sprayF})
-	new("ParticleEmitter", {Color = ColorSequence.new(col), Rate = 0, Lifetime = NumberRange.new(0.4, 0.7), Speed = NumberRange.new(3, 7),
-		SpreadAngle = Vector2.new(180, 180), Size = NumberSequence.new(0.3, 1.6), Transparency = NumberSequence.new(0.3, 1), LightEmission = 0.4}, mp):Emit(16)
-	Debris:AddItem(mp, 1)
-	local function drips(spread, count)
-		if math.abs(n.Y) > 0.6 then return end
-		for _ = 1, count do
-			local x, L = rnd(-spread, spread), rnd(0.8, 2.4)
-			local d = wpart(Vector3.new(0.12, 0.05, 0.04), col, M.Neon, {CFrame = base * CFrame.new(x, -0.4, 0), Parent = sprayF}); reg(d)
-			task.delay(rnd(0.3, 0.9), function()
-				if d.Parent then tw(d, rnd(1.2, 2.4), {Size = Vector3.new(0.12, L, 0.04), CFrame = base * CFrame.new(x, -0.4 - L / 2, 0)}, Enum.EasingStyle.Quad) end
-			end)
-		end
-	end
-	if mode == "splat" then
-		for i = 1, 9 do
-			local s = i == 1 and rnd(3, 4.5) or rnd(0.3, 1.2)
-			local off = i == 1 and Vector3.zero or Vector3.new(rnd(-2, 2), rnd(-2, 2), 0)
-			local d = wpart(Vector3.new(0.04, 0.2, 0.2), col, M.Neon, {CFrame = base * CFrame.new(off.X, off.Y, -i * 0.003) * CFrame.Angles(0, math.pi / 2, 0), Shape = Enum.PartType.Cylinder, Parent = sprayF})
-			reg(d); tw(d, 0.3, {Size = Vector3.new(0.04, s, s)}, Enum.EasingStyle.Back)
-		end
-		drips(1.6, 3)
-	else
-		local sz = mode == "heart" and Vector3.new(2.8, 2.8, 0.05) or Vector3.new(5.4, 1.9, 0.05)
-		local p = wpart(Vector3.new(0.2, 0.1, 0.05), col, nil, {Transparency = 1, CFrame = base, Parent = sprayF}); reg(p)
-		local sg = new("SurfaceGui", {Face = Enum.NormalId.Front, SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud, PixelsPerStud = 60, LightInfluence = 0}, p)
-		local l = new("TextLabel", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = text, Font = Enum.Font.PermanentMarker,
-			TextScaled = true, TextColor3 = col, TextTransparency = 0.7, Rotation = -5}, sg)
-		new("UIStroke", {Thickness = 2.5, Color = BLK}, l)
-		tw(p, 0.35, {Size = sz}, Enum.EasingStyle.Back); tw(l, 0.35, {TextTransparency = 0})
-		drips(sz.X * 0.35, 3)
-	end
-end
-
-local function webSplat(pos, n)
-	local m = new("Model", {}, junk)
-	local up = math.abs(n.Y) > 0.9 and Vector3.zAxis or Vector3.yAxis
-	local cf = CFrame.lookAt(pos + n * 0.05, pos + n * 1.05, up)
-	local function rod(a, b, th) wpart(Vector3.new((b - a).Magnitude, th, th), rgb(250, 250, 255), M.SmoothPlastic, {Shape = Enum.PartType.Cylinder, CFrame = dirCF(a, b), Transparency = 0.1, Parent = m}) end
-	local function at(a, r) return (cf * CFrame.new(math.cos(a) * r, math.sin(a) * r, 0)).Position end
-	for i = 1, 8 do
-		local a, a2 = i / 8 * math.pi * 2, (i % 8 + 1) / 8 * math.pi * 2
-		rod(pos + n * 0.05, at(a, 1.4), 0.04); rod(at(a, 0.7), at(a2, 0.7), 0.03); rod(at(a, 1.1), at(a2, 1.1), 0.025)
-	end
-	return m
-end
-
------------------------------------------------------------------- catálogo de itens
-local D = {}
-local function item(t) D[#D + 1] = t return t end
-
----------------------------------------------------------------- TAB 1: ASAS
-item{id = "delta", tab = 1, name = "Asa Delta", icon = "🪂", desc = "Pule e plane pelo ar, com vento nas pontas.", c1 = rgb(255, 80, 90), c2 = rgb(255, 170, 70),
-build = function(K)
-	K.torso()
-	local red, white, cy, metal = rgb(232, 52, 60), rgb(248, 248, 250), rgb(90, 230, 255), rgb(190, 195, 205)
-	local trails = {}
-	local C0, Wd, L = Vector3.new(0, 2.5, 1.1), 7, 6.2
-	K.rod(C0 + Vector3.new(0, 0, -L), C0, 0.12, cy, M.Neon)
-	for _, s in ipairs({-1, 1}) do
-		local R = CFrame.new(C0) * CFrame.Angles(0, 0, s * math.rad(6))
-		K.part(Vector3.new(0.06, Wd, L), R * CFrame.new(s * Wd / 2, 0, -L / 2) * CFrame.Angles(0, 0, -s * math.pi / 2), red, M.Fabric, nil, "WedgePart")
-		K.part(Vector3.new(0.07, Wd * 0.55, L * 0.55), R * CFrame.new(s * Wd * 0.275, 0.015, -L * 0.275) * CFrame.Angles(0, 0, -s * math.pi / 2), white, M.Fabric, nil, "WedgePart")
-		local nose, tip = (R * CFrame.new(0, 0, -L)).Position, (R * CFrame.new(s * Wd, 0, 0)).Position
-		K.rod(nose, tip, 0.12, metal, M.Metal)
-		K.rod(Vector3.new(s * 0.55, 0.6, 0.35), Vector3.new(0, 2.5, -1.4), 0.07, metal, M.Metal)
-		local tp = K.part(Vector3.one * 0.2, CFrame.new(tip), WHT, nil, {Transparency = 1})
-		local a0 = new("Attachment", {Position = Vector3.new(0, 0.15, 0)}, tp)
-		local a1 = new("Attachment", {Position = Vector3.new(0, -0.15, 0)}, tp)
-		trails[#trails + 1] = new("Trail", {Attachment0 = a0, Attachment1 = a1, Lifetime = 0.5, LightEmission = 0.8, Enabled = false,
-			Color = ColorSequence.new(WHT, cy), Transparency = NumberSequence.new(0.3, 1)}, tp)
-	end
-	K.add(RS.Heartbeat:Connect(function()
-		local h, r = K.c:FindFirstChildOfClass("Humanoid"), K.c:FindFirstChild("HumanoidRootPart")
-		if not (h and r) then return end
-		local v = r.AssemblyLinearVelocity
-		local g = h.FloorMaterial == Enum.Material.Air and v.Y < 0
-		for _, t in ipairs(trails) do t.Enabled = g end
-		if g then
-			local look = cam.CFrame.LookVector * Vector3.new(1, 0, 1)
-			if look.Magnitude > 0 then look = look.Unit end
-			r.AssemblyLinearVelocity = Vector3.new(look.X * 58, math.max(v.Y, -7), look.Z * 58)
-		end
-	end))
-end}
-
-item{id = "angel", tab = 1, name = "Asas de Anjo", icon = "🪽", desc = "Penas em camadas batendo, com halo dourado.", c1 = rgb(150, 200, 255), c2 = rgb(255, 240, 200),
-build = function(K)
-	local tor = K.torso()
-	local rows = {{6, 3.4, rgb(255, 255, 255)}, {5, 2.4, rgb(236, 243, 255)}, {4, 1.5, rgb(255, 236, 205)}}
-	local f, halo = {}, {}
-	for _, s in ipairs({-1, 1}) do
-		for r, row in ipairs(rows) do
-			for i = 1, row[1] do
-				local L = row[2] * (0.55 + 0.45 * i / row[1])
-				local _, w = K.part(Vector3.new(0.3 - r * 0.03, L, 0.05), CFrame.new(), row[3], M.SmoothPlastic, {Reflectance = 0.08})
-				f[#f + 1] = {w = w, s = s, i = i, n = row[1], L = L, r = r}
-			end
-		end
-	end
-	local head = K.c:FindFirstChild("Head")
-	local hy = head and head.Size.Y / 2 + 0.7 or 0
-	if head then K.on(head, function() for i = 1, 20 do local _, w = K.part(Vector3.new(0.34, 0.07, 0.08), CFrame.new(), rgb(255, 214, 90), M.Neon); halo[i] = w end end) end
-	K.emit(tor, {Rate = 10, Lifetime = NumberRange.new(2.5, 3.5), Speed = NumberRange.new(0.5, 1.5), Acceleration = Vector3.new(0, -1.5, 0),
-		SpreadAngle = Vector2.new(180, 180), Size = NumberSequence.new(0.22, 0), LightEmission = 1, Color = ColorSequence.new(rgb(255, 245, 210)), Transparency = NumberSequence.new(0.2, 1)})
-	K.light(tor, rgb(255, 230, 170), 14, 0.8)
-	K.loop(function(t)
-		local flap = math.sin(t * 1.8)
-		for _, d in ipairs(f) do
-			local a = math.rad(12 + (d.i - 1) * (100 / (d.n - 1))) + math.sin(t * 1.8 - d.i * 0.22) * math.rad(10) * (d.i / d.n) + flap * math.rad(7)
-			d.w.C0 = CFrame.new(d.s * 0.45, 0.9 + d.r * 0.12, 0.55 + d.r * 0.03) * CFrame.Angles(math.rad(8), 0, -d.s * a) * CFrame.new(0, d.L / 2, 0)
-		end
-		for i, w in ipairs(halo) do
-			w.C0 = CFrame.new(0, hy + math.sin(t * 2) * 0.06, 0) * CFrame.Angles(0, i / 20 * math.pi * 2 + t * 0.6, 0) * CFrame.new(0, 0, -0.8)
-		end
-	end)
-end}
-
-item{id = "dragon", tab = 1, name = "Asas de Dragão", icon = "🐉", desc = "Ossos, membrana e brasas que acompanham o bater.", c1 = rgb(200, 30, 50), c2 = rgb(255, 140, 40),
-build = function(K)
-	K.torso()
-	local bone, mem, glow = rgb(34, 24, 26), rgb(150, 24, 38), rgb(255, 120, 30)
-	local P = {E = Vector3.new(1.8, 2.2, 0.6), Wr = Vector3.new(4.2, 3, 1.2), B = Vector3.new(0.2, -1.6, 0.5),
-		F = {Vector3.new(7, 3.8, 2.2), Vector3.new(6.8, 1.4, 3.2), Vector3.new(5.2, -0.8, 3.6), Vector3.new(3.2, -2, 3.2)}}
-	local Ws = {}
-	local function rod(th, col, mat) local p, w = K.rod(Vector3.zero, Vector3.xAxis, th, col, mat); return {p = p, w = w} end
-	for _, s in ipairs({-1, 1}) do
-		local w = {s = s, arm = {rod(0.2, bone, M.Slate), rod(0.16, bone, M.Slate)}, fin = {}, edge = {}, tris = {}}
-		for i = 1, 4 do w.fin[i] = rod(0.11, bone, M.Slate); w.tris[i] = K.tri(mem, M.Fabric, {Transparency = 0.06}) end
-		for i = 1, 3 do w.edge[i] = rod(0.05, glow, M.Neon) end
-		K.emit(w.fin[1].p, {Rate = 14, Lifetime = NumberRange.new(1, 1.8), Speed = NumberRange.new(1, 3), Acceleration = Vector3.new(0, 3, 0),
-			Size = NumberSequence.new(0.25, 0), LightEmission = 1, Color = ColorSequence.new(rgb(255, 170, 40), rgb(255, 40, 20)), SpreadAngle = Vector2.new(60, 60)})
-		Ws[#Ws + 1] = w
-	end
-	K.loop(function(t)
-		for _, w in ipairs(Ws) do
-			local s = w.s
-			local S = Vector3.new(s * 0.5, 0.9, 0.5)
-			local R = CFrame.Angles(0, 0, s * math.rad(5 + math.sin(t * 1.6) * 24))
-			local function pt(v) return S + R * Vector3.new(v.X * s, v.Y, v.Z) end
-			local E, Wr = pt(P.E), pt(P.Wr)
-			K.moveRod(w.arm[1].p, w.arm[1].w, S, E); K.moveRod(w.arm[2].p, w.arm[2].w, E, Wr)
-			local tips = {}
-			for i, f in ipairs(P.F) do
-				local rel = CFrame.Angles(0, 0, s * math.sin(t * 1.6 - i * 0.5) * 0.14) * Vector3.new((f.X - P.Wr.X) * s, f.Y - P.Wr.Y, f.Z - P.Wr.Z)
-				tips[i] = Wr + R * rel
-				K.moveRod(w.fin[i].p, w.fin[i].w, Wr, tips[i])
-			end
-			for i = 1, 3 do K.moveRod(w.edge[i].p, w.edge[i].w, tips[i], tips[i + 1]) end
-			local B = pt(P.B)
-			K.setTri(w.tris[1], Wr, tips[1], tips[2]); K.setTri(w.tris[2], Wr, tips[2], tips[3])
-			K.setTri(w.tris[3], Wr, tips[3], tips[4]); K.setTri(w.tris[4], Wr, tips[4], B)
-		end
-	end)
-end}
-
----------------------------------------------------------------- TAB 2: DRONES
-local function droneBuild(K, cinema)
-	local hr = K.c:FindFirstChild("HumanoidRootPart")
-	local root = new("Part", {Size = Vector3.one * 0.4, Transparency = 1, Anchored = true, CanCollide = false, CanQuery = false, CFrame = hr.CFrame * CFrame.new(3, 4.5, 0)}, junk)
-	K.add(root); K.base, K.parent = root, junk
-	local main = cinema and rgb(255, 140, 40) or rgb(26, 27, 33)
-	local carbon, green, red = rgb(44, 46, 56), rgb(60, 255, 120), rgb(255, 50, 60)
-	K.part(Vector3.new(1.3, 0.34, 1.7), CFrame.new(), main, M.Metal)
-	K.part(Vector3.new(1, 0.22, 1.3), CFrame.new(0, 0.26, 0), carbon)
-	K.part(Vector3.new(1.02, 0.03, 0.12), CFrame.new(0, 0.38, -0.5), rgb(0, 230, 255), M.Neon)
-	K.ball(0.5, CFrame.new(0, -0.35, -0.55), BLK)
-	K.ball(0.22, CFrame.new(0, -0.35, -0.8), rgb(80, 180, 255), M.Neon)
-	K.light(K.ball(0.1, CFrame.new(0, -0.35, -0.85), WHT, M.Neon, {Transparency = 1}), rgb(120, 200, 255), 14, 1.5)
-	for _, x in ipairs({-0.6, 0.6}) do
-		K.rod(Vector3.new(x, -0.15, -0.7), Vector3.new(x, -0.15, 0.7), 0.06, carbon, M.Metal)
-		K.rod(Vector3.new(x, -0.15, -0.5), Vector3.new(x, 0, -0.3), 0.06, carbon, M.Metal)
-	end
-	local props, leds = {}, {}
-	for _, sg in ipairs({{-1, -1}, {1, -1}, {-1, 1}, {1, 1}}) do
-		local x, z = sg[1] * 1.5, sg[2] * 1.5
-		K.rod(Vector3.new(sg[1] * 0.4, 0, sg[2] * 0.4), Vector3.new(x, 0.05, z), 0.13, carbon, M.Metal)
-		K.cyl(0.3, 0.38, CFrame.new(x, 0.12, z), main, M.Metal)
-		K.cyl(0.02, 1.75, CFrame.new(x, 0.34, z), rgb(220, 230, 255), nil, {Transparency = 0.82})
-		local _, w1 = K.part(Vector3.new(1.7, 0.025, 0.16), CFrame.new(), rgb(30, 30, 34), M.Metal)
-		local _, w2 = K.part(Vector3.new(1.7, 0.025, 0.16), CFrame.new(), rgb(30, 30, 34), M.Metal)
-		props[#props + 1] = {w1, w2, x, z, sg[1] * sg[2]}
-		leds[#leds + 1] = K.ball(0.14, CFrame.new(x, 0, z), sg[2] < 0 and green or red, M.Neon)
-	end
-	local pos, prev, view = root.Position, root.Position, false
-	local function setView(v)
-		view = v
-		local h = hum()
-		if h then cam.CameraSubject = v and root or h end
-	end
-	K.add(function() setView(false) end)
-	K.setView = function() setView(not view) end
-	if cinema then task.defer(function() setView(true) end) end
-	K.loop(function(t, dt)
-		local r = K.c:FindFirstChild("HumanoidRootPart"); if not r then return end
-		local look = r.CFrame.LookVector
-		local target = r.Position + r.CFrame.RightVector * 3.2 + Vector3.new(0, 4.6 + math.sin(t * 1.4) * 0.25, 0) - look * 1.2
-		if cinema then target = r.Position + Vector3.new(math.cos(t * 0.4) * 9, 7 + math.sin(t) * 0.5, math.sin(t * 0.4) * 9) end
-		pos = pos:Lerp(target, 1 - math.exp(-dt * 3.5))
-		local vel = (pos - prev) / math.max(dt, 1e-3); prev = pos
-		local fl = Vector3.new(look.X, 0, look.Z)
-		local face = CFrame.lookAt(Vector3.zero, cinema and (r.Position - pos) * Vector3.new(1, 0, 1) + Vector3.new(0, 0, 1e-3) or (fl.Magnitude > 0 and fl or -Vector3.zAxis))
-		local loc = face:VectorToObjectSpace(vel)
-		root.CFrame = CFrame.new(pos) * face * CFrame.Angles(math.clamp(loc.Z * 0.02, -0.4, 0.4), 0, math.clamp(-loc.X * 0.02, -0.4, 0.4))
-		for _, p in ipairs(props) do
-			local a = t * 60 * p[5]
-			p[1].C0 = CFrame.new(p[3], 0.3, p[4]) * CFrame.Angles(0, a, 0)
-			p[2].C0 = CFrame.new(p[3], 0.3, p[4]) * CFrame.Angles(0, a + math.pi / 2, 0)
-		end
-		for i, l in ipairs(leds) do l.Transparency = (math.sin(t * 8 + i * 1.6) > 0) and 0 or 0.7 end
-	end)
-end
-item{id = "drone", tab = 2, name = "Drone Quad", icon = "🚁", desc = "Quadricóptero que te segue. Toque = visão do drone.", c1 = rgb(0, 200, 255), c2 = rgb(90, 90, 255),
-build = function(K) droneBuild(K, false) end, act = function(K) if K.setView then K.setView() end end}
-item{id = "drone2", tab = 2, name = "Drone Cinema", icon = "📹", desc = "Orbita você filmando. Toque = alterna a câmera.", c1 = rgb(255, 140, 40), c2 = rgb(255, 70, 90),
-build = function(K) droneBuild(K, true) end, act = function(K) if K.setView then K.setView() end end}
-
-item{id = "orb", tab = 2, name = "Sentinela", icon = "🔵", desc = "Esfera com anéis girando e varredura de luz.", c1 = rgb(0, 230, 255), c2 = rgb(255, 80, 200),
-build = function(K)
-	local core = K.add(wpart(Vector3.one * 0.9, rgb(0, 230, 255), M.Neon, {Shape = Enum.PartType.Ball}))
-	local shell = K.add(wpart(Vector3.one * 1.5, rgb(180, 240, 255), M.Glass, {Shape = Enum.PartType.Ball, Transparency = 0.55}))
-	new("PointLight", {Color = rgb(0, 230, 255), Range = 18, Brightness = 2}, core)
-	local a0 = new("Attachment", {Position = Vector3.new(0, 0.4, 0)}, core)
-	local a1 = new("Attachment", {Position = Vector3.new(0, -0.4, 0)}, core)
-	new("Trail", {Attachment0 = a0, Attachment1 = a1, Lifetime = 0.6, LightEmission = 1, Color = ColorSequence.new(rgb(0, 230, 255), rgb(255, 80, 200)), Transparency = NumberSequence.new(0.2, 1)}, core)
-	local beam = K.add(wpart(Vector3.new(1, 0.1, 0.1), rgb(0, 230, 255), M.Neon, {Shape = Enum.PartType.Cylinder, Transparency = 0.75}))
-	local rings = {}
-	for i, rad in ipairs({1.5, 1.95, 2.4}) do
-		local m = K.add(new("Model", {}, junk))
-		m.PrimaryPart = wpart(Vector3.one * 0.1, WHT, nil, {Transparency = 1, Parent = m})
-		for k = 1, 18 do
-			wpart(Vector3.new(0.34, 0.08, 0.1), i == 2 and rgb(255, 80, 200) or rgb(0, 230, 255), M.Neon,
-				{CFrame = CFrame.Angles(0, k / 18 * math.pi * 2, 0) * CFrame.new(0, 0, -rad), Parent = m})
-		end
-		rings[i] = {m = m, v = Vector3.new(rnd(0.6, 1.4), rnd(0.5, 1.3), rnd(0.3, 1))}
-	end
-	K.boost, K.nextScan = 1, 0
-	K.loop(function(t, dt)
-		K.boost = K.boost + (1 - K.boost) * math.min(dt * 2, 1)
-		local r = K.c:FindFirstChild("HumanoidRootPart"); if not r then return end
-		local pos = r.Position + Vector3.new(math.cos(t * 0.8) * 3.6, 3 + math.sin(t * 1.5) * 0.4, math.sin(t * 0.8) * 3.6)
-		core.Position, shell.Position = pos, pos
-		core.Size = Vector3.one * (0.9 + math.sin(t * 5) * 0.08 + (K.boost - 1) * 0.15)
-		for _, rg in ipairs(rings) do rg.m:PivotTo(CFrame.new(pos) * CFrame.Angles(rg.v.X * t * K.boost, rg.v.Y * t * K.boost, rg.v.Z * t)) end
-		local res = Workspace:Raycast(pos, Vector3.new(0, -60, 0), K.rp)
-		local gp = res and res.Position or pos - Vector3.new(0, 20, 0)
-		beam.Size = Vector3.new((pos - gp).Magnitude, 0.1 + math.sin(t * 6) * 0.03, 0.1 + math.sin(t * 6) * 0.03)
-		beam.CFrame = dirCF(pos, gp)
-		if t > K.nextScan then K.nextScan = t + 2.6; ring(gp + Vector3.new(0, 0.1, 0), rgb(0, 230, 255), 18, 1.1) end
-		K.gp = gp
-	end)
-end, act = function(K) K.boost = 6; if K.gp then ring(K.gp + Vector3.new(0, 0.1, 0), rgb(255, 80, 200), 34, 0.9) end end}
-
----------------------------------------------------------------- TAB 3: SPRAY
-local function canBuild(K, nameCol)
-	K.hand()
-	K.hue = math.random()
-	local col = Color3.fromHSV(K.hue, 0.85, 1)
-	local sil = rgb(205, 210, 220)
-	K.cyl(1.1, 0.42, CFrame.new(0, 0.1, 0), sil, M.Metal, {Reflectance = 0.25})
-	K.label = K.cyl(0.62, 0.435, CFrame.new(0, 0.1, 0), col)
-	for _, y in ipairs({-0.15, 0.35}) do K.cyl(0.04, 0.45, CFrame.new(0, y, 0), WHT, M.Neon) end
-	K.cyl(0.12, 0.32, CFrame.new(0, 0.72, 0), sil, M.Metal)
-	K.cyl(0.3, 0.3, CFrame.new(0, 0.88, 0), BLK)
-	K.part(Vector3.new(0.1, 0.1, 0.16), CFrame.new(0, 1.07, -0.04), WHT)
-	local nz = K.part(Vector3.one * 0.06, CFrame.new(0, 1.07, -0.14), sil, nil, {Transparency = 1})
-	K.mist = K.emit(nz, {Rate = 0, EmissionDirection = Enum.NormalId.Front, Lifetime = NumberRange.new(0.35, 0.6), Speed = NumberRange.new(10, 14),
-		SpreadAngle = Vector2.new(10, 10), Size = NumberSequence.new(0.3, 1.5), Transparency = NumberSequence.new(0.4, 1), LightEmission = 0.4, Color = ColorSequence.new(col)})
-end
-item{id = "can1", tab = 3, name = "Spray Splat", icon = "🎨", desc = "Toque na parede: mancha neon com tinta escorrendo.", c1 = rgb(255, 0, 140), c2 = rgb(255, 200, 0),
-build = function(K) canBuild(K) end, act = function(K) doSpray(K, "splat") end}
-item{id = "can2", tab = 3, name = "Spray Tag", icon = "✍️", desc = "Pichação 'ANGEL' que aparece e escorre.", c1 = rgb(0, 220, 255), c2 = rgb(120, 90, 255),
-build = function(K) canBuild(K) end, act = function(K) doSpray(K, "tag", "ANGEL") end}
-item{id = "can3", tab = 3, name = "Spray Coração", icon = "💜", desc = "Corações grandes de tinta colorida.", c1 = rgb(255, 90, 170), c2 = rgb(190, 90, 255),
-build = function(K) canBuild(K) end, act = function(K) doSpray(K, "heart", "♥") end}
-
----------------------------------------------------------------- TAB 4: PODERES
-item{id = "web", tab = 4, name = "Lança-Teias", icon = "🕸️", desc = "Toque p/ prender a teia e balançar. Pule p/ soltar.", c1 = rgb(210, 25, 40), c2 = rgb(40, 70, 200),
-build = function(K)
-	K.hand()
-	local red = rgb(190, 20, 30)
-	K.part(Vector3.new(1.0, 0.95, 0.95), CFrame.new(0, 0, 0.05), red, M.Fabric)
-	K.cylZ(0.75, 1.15, CFrame.new(0, 0, 0.85), BLK, M.Metal)
-	K.cylZ(0.12, 1.2, CFrame.new(0, 0, 1.2), red, M.Fabric)
-	K.ball(0.18, CFrame.new(0, 0.62, 0.85), BLK)
-	for i = 1, 4 do for _, sx in ipairs({-1, 1}) do
-		K.rod(Vector3.new(0, 0.62, 0.85), Vector3.new(sx * 0.36, 0.62, 0.85 + (i - 2.5) * 0.17), 0.03, BLK)
-	end end
-	K.cylZ(0.35, 0.2, CFrame.new(0, -0.1, -0.65), rgb(200, 205, 215), M.Metal)
-	local tip = K.ball(0.13, CFrame.new(0, -0.1, -0.85), WHT, M.Neon)
-	local a0 = new("Attachment", {Position = Vector3.new(0, 0, -0.1)}, tip)
-	local web
-	local baseFov = 70
-	local function release()
-		if web then fadeOut(web.model, 0.4); web.anchor:Destroy(); web = nil end
-	end
-	K.add(release)
-	K.add(function() cam.FieldOfView = baseFov end)
-	K.add(UIS.JumpRequest:Connect(release))
-	K.loop(function(t) tip.Size = Vector3.one * (0.13 + math.sin(t * 8) * 0.03) end)
-	K.fire = function()
-		release()
-		local res = aim(K, 250); if not res then return end
-		local anchor = wpart(Vector3.one * 0.3, WHT, nil, {Transparency = 1, Position = res.Position})
-		local a1 = new("Attachment", {}, anchor)
-		local b = new("Beam", {Attachment0 = a0, Attachment1 = a1, Width0 = 0.1, Width1 = 0.1, LightEmission = 1, FaceCamera = true, Segments = 24,
-			CurveSize0 = 5, CurveSize1 = -5, Color = ColorSequence.new(WHT)}, anchor)
-		tw(b, 0.25, {CurveSize0 = 0, CurveSize1 = 0})
-		web = {anchor = anchor, model = webSplat(res.Position, res.Normal)}
-	end
-	K.add(RS.Heartbeat:Connect(function(dt)
-		local r = K.c:FindFirstChild("HumanoidRootPart"); if not r then return end
-		local v = r.AssemblyLinearVelocity
-		cam.FieldOfView = cam.FieldOfView + (math.clamp(70 + v.Magnitude * 0.25, 70, 100) - cam.FieldOfView) * math.min(dt * 5, 1)
-		if not web then return end
-		local d = web.anchor.Position - r.Position
-		if d.Magnitude < 4 then release() return end
-		v = v + d.Unit * 140 * dt
-		if v.Magnitude > 90 then v = v.Unit * 90 end
-		r.AssemblyLinearVelocity = v
-	end))
-end, act = function(K) K.fire() end}
-
-item{id = "tk", tab = 4, name = "Luvas Telecinéticas", icon = "🔮", desc = "Flutue com pedras orbitando. Toque = pulso de força.", c1 = rgb(170, 90, 255), c2 = rgb(90, 220, 255),
-build = function(K)
-	K.hand()
-	local vio = rgb(170, 90, 255)
-	K.part(Vector3.new(0.95, 0.9, 0.95), CFrame.new(0, 0, 0.05), rgb(40, 36, 60), M.Fabric)
-	local orb = K.ball(0.55, CFrame.new(0, 0, -1.0), vio, M.Neon)
-	local rw = {}
-	for ri = 1, 2 do for k = 1, 10 do
-		local _, w = K.part(Vector3.new(0.2, 0.05, 0.06), CFrame.new(), ri == 1 and vio or rgb(90, 220, 255), M.Neon)
-		rw[#rw + 1] = {w = w, ri = ri, k = k}
-	end end
-	K.emit(orb, {Rate = 30, Lifetime = NumberRange.new(0.5, 0.9), Speed = NumberRange.new(1, 3), SpreadAngle = Vector2.new(180, 180),
-		Size = NumberSequence.new(0.2, 0), LightEmission = 1, Color = ColorSequence.new(vio), Transparency = NumberSequence.new(0, 1)})
-	K.light(orb, vio, 12, 1.5)
-	local rocks = {}
-	for i = 1, 8 do
-		local s = rnd(0.5, 1.1)
-		rocks[i] = {p = K.add(wpart(Vector3.new(s, s * rnd(0.7, 1.2), s * rnd(0.8, 1.3)), rgb(80, 78, 92), M.Slate)), r = rnd(4, 5.8), y = rnd(-1, 2), sp = rnd(0.7, 1.5), ph = rnd(0, 6.28)}
-	end
-	K.burst = 1
-	K.loop(function(t, dt)
-		K.burst = K.burst + (1 - K.burst) * math.min(dt * 3, 1)
-		orb.Size = Vector3.one * (0.55 + 0.06 * math.sin(t * 6))
-		for _, d in ipairs(rw) do
-			local a = d.k / 10 * math.pi * 2 + t * (d.ri == 1 and 2.5 or -3.4)
-			d.w.C0 = CFrame.new(0, 0, -1.0) * (d.ri == 2 and CFrame.Angles(0.9, 0, 0) or CFrame.new()) * CFrame.Angles(0, 0, a) * CFrame.new(0.55 + 0.1 * d.ri, 0, 0) * CFrame.Angles(0, 0, math.pi / 2)
-		end
-		local r = K.c:FindFirstChild("HumanoidRootPart"); if not r then return end
-		local rr = Workspace:Raycast(r.Position, Vector3.new(0, -40, 0), K.rp)
-		local ground = rr and rr.Position.Y or r.Position.Y - 3
-		local v = r.AssemblyLinearVelocity
-		r.AssemblyLinearVelocity = Vector3.new(v.X, (ground + 6.5 + math.sin(t * 2) * 0.5 - r.Position.Y) * 6, v.Z)
-		for i, k in ipairs(rocks) do
-			local a = t * k.sp + k.ph
-			k.p.CFrame = CFrame.new(r.Position + Vector3.new(math.cos(a) * k.r * K.burst, k.y + math.sin(t * 1.7 + i), math.sin(a) * k.r * K.burst)) * CFrame.Angles(t * 0.9 + i, t * 0.6, i)
-		end
-	end)
-end, act = function(K)
-	K.burst = 3.2
-	local r = K.c:FindFirstChild("HumanoidRootPart")
-	if r then ring(r.Position - Vector3.new(0, 3, 0), rgb(170, 90, 255), 34, 0.8); shake(0.3) end
-end}
-
-item{id = "staff", tab = 4, name = "Cajado Relâmpago", icon = "⚡", desc = "Toque para descarregar um raio com ramificações.", c1 = rgb(90, 200, 255), c2 = rgb(255, 255, 255),
-build = function(K)
-	K.hand()
-	local wood, gold, blue = rgb(70, 45, 30), rgb(220, 175, 70), rgb(90, 200, 255)
-	K.cyl(3.6, 0.16, CFrame.new(0, 0.6, 0), wood, M.Wood)
-	for _, y in ipairs({-0.6, 0, 0.8, 1.6}) do K.cyl(0.07, 0.22, CFrame.new(0, y, 0), gold, M.Metal) end
-	for i = 1, 4 do
-		local a = i * math.pi / 2
-		K.rod(Vector3.new(0, 2.2, 0), Vector3.new(math.cos(a) * 0.45, 3.0, math.sin(a) * 0.45), 0.06, gold, M.Metal)
-	end
-	K.cr = K.ball(0.55, CFrame.new(0, 2.65, 0), blue, M.Neon)
-	K.ball(0.25, CFrame.new(0, 2.65, 0), WHT, M.Neon)
-	K.light(K.cr, blue, 16, 2)
-	K.emit(K.cr, {Rate = 20, Lifetime = NumberRange.new(0.4, 0.8), Speed = NumberRange.new(1, 3), SpreadAngle = Vector2.new(180, 180),
-		Size = NumberSequence.new(0.15, 0), LightEmission = 1, Color = ColorSequence.new(blue)})
-	local sh = {}
-	for i = 1, 4 do local _, w = K.part(Vector3.new(0.1, 0.3, 0.1), CFrame.new(), WHT, M.Neon); sh[i] = w end
-	K.loop(function(t)
-		K.cr.Size = Vector3.one * (0.55 + math.sin(t * 9) * 0.05)
-		for i, w in ipairs(sh) do
-			w.C0 = CFrame.new(0, 2.65, 0) * CFrame.Angles(0, t * 2 + i * math.pi / 2, 0) * CFrame.new(0.55, math.sin(t * 3 + i) * 0.2, 0) * CFrame.Angles(t * 3, 0, t * 2)
-		end
-	end)
-end, act = function(K)
-	if os.clock() - K.last < 0.3 then return end
-	K.last = os.clock()
-	local _, target = aim(K, 250)
-	bolt(K.cr.Position, target, rgb(90, 200, 255))
-end}
-
----------------------------------------------------------------- TAB 5: TRAJES
-item{id = "spider", tab = 5, name = "Traje Aranha", icon = "🕷️", desc = "Máscara com olhos, teia no peito e emblema.", c1 = rgb(200, 25, 35), c2 = rgb(40, 70, 190),
-build = function(K)
-	local red, blue = rgb(190, 22, 32), rgb(30, 56, 160)
-	outfit(K, {head = red, torso = red, arms = red, legs = blue})
-	local tor = K.torso(); local sz = tor.Size; local fz = -(sz.Z / 2 + 0.02)
-	for i = -1, 1 do K.part(Vector3.new(0.04, sz.Y * 0.95, 0.02), CFrame.new(i * sz.X * 0.28, 0, fz), BLK) end
-	for _, y in ipairs({0.3, 0, -0.3}) do K.part(Vector3.new(sz.X * 0.95, 0.035, 0.02), CFrame.new(0, y * sz.Y, fz), BLK) end
-	local c0 = Vector3.new(0, sz.Y * 0.2, fz - 0.03)
-	K.ball(0.24, CFrame.new(c0), BLK)
-	for i = 1, 4 do for _, sx in ipairs({-1, 1}) do K.rod(c0, c0 + Vector3.new(sx * 0.4, (i - 2.5) * 0.17, 0), 0.035, BLK) end end
-	local head = K.c:FindFirstChild("Head")
-	if head then K.on(head, function()
-		local hs = head.Size
-		for _, s in ipairs({-1, 1}) do
-			K.part(Vector3.new(hs.X * 0.33, hs.Y * 0.3, 0.04), CFrame.new(s * hs.X * 0.2, hs.Y * 0.1, -hs.Z / 2 - 0.015) * CFrame.Angles(0, 0, -s * math.rad(25)), BLK)
-			K.part(Vector3.new(hs.X * 0.26, hs.Y * 0.22, 0.05), CFrame.new(s * hs.X * 0.2, hs.Y * 0.1, -hs.Z / 2 - 0.03) * CFrame.Angles(0, 0, -s * math.rad(25)), WHT, M.Neon)
-		end
-	end) end
-end}
-
-item{id = "femboy", tab = 5, name = "Femboy Meme", icon = "🎀", desc = "Orelhinhas, saia plissada, rabinho e corações.", c1 = rgb(255, 130, 190), c2 = rgb(255, 220, 240),
-build = function(K)
-	local pink, light = rgb(255, 140, 190), rgb(255, 205, 225)
-	outfit(K, {torso = rgb(255, 160, 205), arms = rgb(255, 232, 240), legs = rgb(250, 250, 252)})
-	local tor = K.torso(); local sz = tor.Size
-	local pleats = {}
-	for i = 1, 16 do
-		local _, w = K.part(Vector3.new(0.62, 0.95, 0.05), CFrame.new(), i % 2 == 0 and pink or WHT, M.Fabric)
-		local a = i / 16 * math.pi * 2
-		w.C0 = CFrame.new(0, -sz.Y / 2 + 0.15, 0) * CFrame.Angles(0, a, 0) * CFrame.new(0, 0, 1.0) * CFrame.Angles(math.rad(-22), 0, 0) * CFrame.new(0, -0.47, 0)
-		pleats[i] = {w = w, a = a}
-	end
-	K.part(Vector3.new(sz.X * 0.62, 0.12, sz.Z * 0.62), CFrame.new(0, sz.Y / 2 - 0.02, 0), BLK)
-	K.ball(0.16, CFrame.new(0, sz.Y / 2 - 0.12, -sz.Z * 0.34), rgb(255, 210, 90), M.Metal)
-	K.ball(0.3, CFrame.new(0, 0.2, fz or -(sz.Z / 2 + 0.03)), pink, M.Neon, {Transparency = 0.3})
-	for _, leg in ipairs({"LeftUpperLeg", "RightUpperLeg", "Left Leg", "Right Leg"}) do
-		local p = K.c:FindFirstChild(leg)
-		if p then K.on(p, function()
-			K.part(Vector3.new(p.Size.X + 0.05, 0.14, p.Size.Z + 0.05), CFrame.new(0, p.Size.Y / 2 - 0.3, 0), pink)
-			K.part(Vector3.new(p.Size.X + 0.05, 0.08, p.Size.Z + 0.05), CFrame.new(0, p.Size.Y / 2 - 0.5, 0), pink)
-		end) end
-	end
-	local tail = {}
-	for i = 1, 6 do tail[i] = {K.ball(0.3 - i * 0.03, CFrame.new(), i == 6 and WHT or pink, M.SmoothPlastic)} end
-	local head = K.c:FindFirstChild("Head")
-	local ears
-	if head then
-		local hs = head.Size
-		ears = {}
-		K.on(head, function()
-			for _, s in ipairs({-1, 1}) do
-				local _, w = K.part(Vector3.new(0.42, 0.55, 0.1), CFrame.new(), pink)
-				local _, wi = K.part(Vector3.new(0.26, 0.38, 0.05), CFrame.new(), light)
-				ears[#ears + 1] = {w = w, wi = wi, s = s, hs = hs}
-			end
-		end)
-	end
-	local acc = 0
-	K.loop(function(t, dt)
-		for i, d in ipairs(tail) do
-			d[1].Parent = d[1].Parent
-		end
-		for i, d in ipairs(tail) do
-			local _, w = d[1], nil
-		end
-		for i = 1, 6 do
-			local p = Vector3.new(math.sin(t * 3 - i * 0.7) * 0.12 * i, 0.03 * i * i, 0.3 * i)
-			K.base = tor
-		end
-		for i, pl in ipairs(pleats) do pl.w.C0 = pl.w.C0 end
-		if ears then
-			local tw0 = math.max(0, math.sin(t * 0.9)) ^ 10 * 0.35
-			for k, e in ipairs(ears) do
-				local tilt = e.s * math.rad(15) + (k == 1 and tw0 or 0)
-				e.w.C0 = CFrame.new(e.s * e.hs.X * 0.28, e.hs.Y / 2 + 0.22, 0) * CFrame.Angles(0, 0, -tilt)
-				e.wi.C0 = e.w.C0 * CFrame.new(0, 0, -0.04)
-			end
-		end
-		acc = acc + dt
-		if acc > 1.1 and head then
-			acc = 0
-			local b = new("BillboardGui", {Size = UDim2.fromOffset(34, 34), StudsOffset = Vector3.new(rnd(-0.8, 0.8), head.Size.Y / 2 + 0.8, 0), AlwaysOnTop = true, Adornee = head}, head)
-			local l = new("TextLabel", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "♥", TextScaled = true, TextColor3 = rgb(255, 90, 160), Font = Enum.Font.GothamBold}, b)
-			tw(b, 1.6, {StudsOffset = b.StudsOffset + Vector3.new(0, 2.2, 0)}, Enum.EasingStyle.Sine); tw(l, 1.6, {TextTransparency = 1})
-			Debris:AddItem(b, 1.7)
-		end
-	end)
-end}
-
-item{id = "astro", tab = 5, name = "Astronauta", icon = "🧑‍🚀", desc = "Capacete de vidro, mochila de oxigênio e LEDs.", c1 = rgb(200, 210, 230), c2 = rgb(255, 200, 80),
-build = function(K)
-	outfit(K, {torso = WHT, arms = WHT, legs = WHT})
-	local tor = K.torso(); local sz = tor.Size
-	local gray = rgb(170, 175, 185)
-	K.part(Vector3.new(1.6, 2, 0.8), CFrame.new(0, 0.1, sz.Z / 2 + 0.45), gray, M.Metal)
-	K.part(Vector3.new(1.2, 0.5, 0.3), CFrame.new(0, 0.5, sz.Z / 2 + 0.95), rgb(60, 62, 70), M.Metal)
-	for _, s in ipairs({-1, 1}) do K.rod(Vector3.new(s * 0.5, 0.9, sz.Z / 2 + 0.2), Vector3.new(s * 0.8, sz.Y / 2, 0), 0.1, rgb(240, 120, 40), M.Metal) end
-	K.part(Vector3.new(0.9, 0.5, 0.1), CFrame.new(0, 0.25, -(sz.Z / 2 + 0.05)), rgb(40, 42, 50), M.Metal)
-	local leds = {}
-	for i = -1, 1 do leds[#leds + 1] = K.ball(0.1, CFrame.new(i * 0.28, 0.25, -(sz.Z / 2 + 0.12)), i == 0 and rgb(60, 255, 120) or rgb(255, 70, 70), M.Neon) end
-	local head = K.c:FindFirstChild("Head")
-	if head then K.on(head, function()
-		local d = math.max(head.Size.Y, head.Size.Z) * 1.75
-		K.ball(d, CFrame.new(), rgb(160, 215, 255), M.Glass, {Transparency = 0.55, Reflectance = 0.25})
-		K.ball(d * 0.96, CFrame.new(0, 0, -0.1), rgb(255, 200, 80), M.Glass, {Transparency = 0.8, Reflectance = 0.6})
-		K.cyl(0.18, d * 0.75, CFrame.new(0, -d / 2 + 0.1, 0), rgb(255, 205, 90), M.Metal)
-	end) end
-	K.loop(function(t) for i, l in ipairs(leds) do l.Transparency = math.sin(t * 5 + i * 2) > 0 and 0 or 0.8 end end)
-end}
-
----------------------------------------------------------------- TAB 6: ARCANO
-item{id = "saber", tab = 6, name = "Sabre de Luz", icon = "🗡️", desc = "Acende com brilho, zumbe e deixa rastro. Toque = cor.", c1 = rgb(60, 140, 255), c2 = rgb(160, 90, 255),
-build = function(K)
-	K.hand()
-	local cols = {rgb(60, 140, 255), rgb(60, 255, 120), rgb(255, 50, 60), rgb(190, 90, 255)}
-	K.ci = 1
-	K.cyl(1.0, 0.22, CFrame.new(0, -0.05, 0), rgb(160, 165, 175), M.Metal, {Reflectance = 0.3})
-	for _, y in ipairs({-0.35, -0.15, 0.05}) do K.cyl(0.05, 0.25, CFrame.new(0, y, 0), BLK) end
-	K.cyl(0.25, 0.3, CFrame.new(0, 0.55, 0), rgb(220, 180, 80), M.Metal)
-	K.ball(0.26, CFrame.new(0, -0.6, 0), rgb(150, 155, 165), M.Metal)
-	K.part(Vector3.new(0.05, 0.1, 0.14), CFrame.new(0, 0, -0.12), rgb(255, 60, 60), M.Neon)
-	local core = K.cyl(0.1, 0.14, CFrame.new(0, 0.7, 0), WHT, M.Neon)
-	local glow, glw = K.cyl(0.1, 0.28, CFrame.new(0, 0.7, 0), cols[1], M.Neon, {Transparency = 0.35})
-	local halo, hw = K.cyl(0.1, 0.55, CFrame.new(0, 0.7, 0), cols[1], M.Neon, {Transparency = 0.85})
-	local _, cw = K.cyl(0.1, 0.14, CFrame.new(0, 0.7, 0), WHT, M.Neon)
-	local a0 = new("Attachment", {}, core); local a1 = new("Attachment", {}, core)
-	local tr = new("Trail", {Attachment0 = a0, Attachment1 = a1, Lifetime = 0.2, LightEmission = 1, Color = ColorSequence.new(cols[1]), Transparency = NumberSequence.new(0.2, 1)}, core)
-	local light = K.light(core, cols[1], 14, 2)
-	K.core, K.glow, K.halo, K.tr, K.light, K.cols = core, glow, halo, tr, light, cols
-	local ext = 0
-	K.loop(function(t, dt)
-		ext = math.min(ext + dt * 15, 4.4)
-		local e = ext * (1 + math.sin(t * 40) * 0.004)
-		local cy = 0.7 + e / 2
-		for _, d in ipairs({{core, 0.14}, {glow, 0.28}, {halo, 0.55 + math.sin(t * 12) * 0.03}}) do
-			d[1].Size = Vector3.new(math.max(e, 0.1), d[2], d[2])
-		end
-		for _, w in ipairs({K.core:FindFirstChildOfClass("Weld"), glow:FindFirstChildOfClass("Weld"), halo:FindFirstChildOfClass("Weld")}) do
-			w.C0 = CFrame.new(0, cy, 0) * CFrame.Angles(0, 0, math.pi / 2)
-		end
-		a0.Position = Vector3.new(-e / 2, 0, 0); a1.Position = Vector3.new(e / 2, 0, 0)
-		light.Brightness = 2 + math.sin(t * 30) * 0.3
-	end)
-end, act = function(K)
-	K.ci = K.ci % #K.cols + 1
-	local c = K.cols[K.ci]
-	K.glow.Color, K.halo.Color, K.light.Color = c, c, c
-	K.tr.Color = ColorSequence.new(c)
-	ring(K.core.Position, c, 8, 0.5)
-end}
-
-item{id = "arcane", tab = 6, name = "Orbe Arcano", icon = "🌀", desc = "Esfera com glifos girando. Toque = disparar.", c1 = rgb(170, 90, 255), c2 = rgb(255, 90, 200),
-build = function(K)
-	K.hand()
-	local vio, cy = rgb(170, 90, 255), rgb(90, 220, 255)
-	K.orb = K.ball(0.7, CFrame.new(0, 0.3, -1.1), vio, M.Neon)
-	K.ball(0.35, CFrame.new(0, 0.3, -1.1), WHT, M.Neon)
-	K.light(K.orb, vio, 14, 2)
-	local g = {}
-	for ri = 1, 3 do for k = 1, 12 do
-		local _, w = K.part(Vector3.new(0.22, 0.06, 0.07), CFrame.new(), ri == 2 and cy or vio, M.Neon)
-		g[#g + 1] = {w = w, ri = ri, k = k}
-	end end
-	K.emit(K.orb, {Rate = 25, Lifetime = NumberRange.new(0.6, 1), Speed = NumberRange.new(2, 4), SpreadAngle = Vector2.new(180, 180),
-		Size = NumberSequence.new(0.18, 0), LightEmission = 1, Color = ColorSequence.new(vio, cy)})
-	K.loop(function(t)
-		K.orb.Size = Vector3.one * (0.7 + math.sin(t * 5) * 0.05)
-		for _, d in ipairs(g) do
-			local a = d.k / 12 * math.pi * 2 + t * (d.ri % 2 == 0 and -2.2 or 2.8)
-			local tilt = CFrame.Angles(d.ri == 1 and 0 or (d.ri == 2 and 1.05 or -1.05), d.ri == 3 and t * 0.5 or 0, 0)
-			d.w.C0 = CFrame.new(0, 0.3, -1.1) * tilt * CFrame.Angles(0, 0, a) * CFrame.new(0.78 + d.ri * 0.08, 0, 0) * CFrame.Angles(0, 0, math.pi / 2)
-		end
-	end)
-end, act = function(K)
-	if os.clock() - K.last < 0.5 then return end
-	K.last = os.clock()
-	local _, target = aim(K, 300)
-	local from = K.orb.Position
-	local col = rgb(170, 90, 255)
-	local o = wpart(Vector3.one * 0.9, col, M.Neon, {Shape = Enum.PartType.Ball, Position = from})
-	new("PointLight", {Color = col, Range = 16, Brightness = 3}, o)
-	local a0 = new("Attachment", {Position = Vector3.new(0, 0.3, 0)}, o); local a1 = new("Attachment", {Position = Vector3.new(0, -0.3, 0)}, o)
-	new("Trail", {Attachment0 = a0, Attachment1 = a1, Lifetime = 0.4, LightEmission = 1, Color = ColorSequence.new(col, rgb(90, 220, 255)),
-		Transparency = NumberSequence.new(0, 1), WidthScale = NumberSequence.new(1, 0)}, o)
-	local dir, t0 = (target - from).Unit, os.clock()
-	local conn
-	conn = RS.Heartbeat:Connect(function(dt)
-		local step = dir * 90 * dt
-		local res = Workspace:Raycast(o.Position, step, K.rp)
-		if res or os.clock() - t0 > 3 then
-			conn:Disconnect()
-			local at = res and res.Position or o.Position + step
-			ring(at, col, 22, 0.6)
-			local b = wpart(Vector3.one, col, M.Neon, {Shape = Enum.PartType.Ball, Position = at, Transparency = 0.2})
-			tw(b, 0.5, {Size = Vector3.one * 9, Transparency = 1}); Debris:AddItem(b, 0.6)
-			local e = new("ParticleEmitter", {Speed = NumberRange.new(15, 30), SpreadAngle = Vector2.new(180, 180), Lifetime = NumberRange.new(0.4, 0.8),
-				Size = NumberSequence.new(0.5, 0), LightEmission = 1, Color = ColorSequence.new(col), Rate = 0}, b); e:Emit(30)
-			shake(0.3); o:Destroy()
-		else o.Position = o.Position + step end
-	end)
-end}
-
-item{id = "rboots", tab = 6, name = "Botas Arco-íris", icon = "🌈", desc = "Rastro de luz, solado neon e ondas a cada passo.", c1 = rgb(255, 90, 90), c2 = rgb(90, 140, 255),
-build = function(K)
-	local boots = {}
-	local rainbow = ColorSequence.new({ColorSequenceKeypoint.new(0, rgb(255, 0, 0)), ColorSequenceKeypoint.new(0.25, rgb(255, 220, 0)),
-		ColorSequenceKeypoint.new(0.5, rgb(0, 255, 100)), ColorSequenceKeypoint.new(0.75, rgb(0, 140, 255)), ColorSequenceKeypoint.new(1, rgb(180, 0, 255))})
-	for _, f in ipairs(feet(K.c)) do
-		K.on(f.p, function()
-			local sz = f.p.Size
-			local b = K.part(Vector3.new(sz.X + 0.14, f.h + 0.1, sz.Z + 0.14), CFrame.new(0, f.y, 0), WHT, nil, {Reflectance = 0.15})
-			local sole = K.part(Vector3.new(sz.X + 0.18, 0.1, sz.Z + 0.18), CFrame.new(0, f.y - f.h / 2, 0), WHT, M.Neon)
-			boots[#boots + 1] = {b, sole, f.p}
-			local a0 = new("Attachment", {Position = Vector3.new(-0.4, -f.h / 2, 0)}, b); local a1 = new("Attachment", {Position = Vector3.new(0.4, -f.h / 2, 0)}, b)
-			new("Trail", {Attachment0 = a0, Attachment1 = a1, Lifetime = 1.1, LightEmission = 1, Color = rainbow, Transparency = NumberSequence.new(0.2, 1)}, b)
-			K.emit(sole, {Rate = 15, Lifetime = NumberRange.new(0.5, 0.9), Speed = NumberRange.new(1, 3), SpreadAngle = Vector2.new(180, 180),
-				Size = NumberSequence.new(0.2, 0), LightEmission = 1, Color = rainbow})
-		end)
-	end
-	local last = 0
-	K.loop(function(t)
-		for i, bt in ipairs(boots) do
-			bt[1].Color = Color3.fromHSV((t * 0.3 + i * 0.5) % 1, 0.7, 1); bt[2].Color = Color3.fromHSV((t * 0.3 + i * 0.5 + 0.3) % 1, 1, 1)
-		end
-		local h = hum()
-		if h and h.MoveDirection.Magnitude > 0 and h.FloorMaterial ~= Enum.Material.Air and t - last > 0.28 and boots[1] then
-			last = t
-			ring(boots[(math.floor(t * 4) % #boots) + 1][3].Position - Vector3.new(0, 1.2, 0), Color3.fromHSV(t % 1, 1, 1), 4, 0.6)
-		end
-	end)
-end}
-
----------------------------------------------------------------- TAB 7: CORPO & CÂMERA
-item{id = "cine", tab = 7, name = "Câmera Cinema", icon = "🎬", desc = "Faixas de cinema + órbita suave. Toque = ângulo.", c1 = rgb(255, 80, 80), c2 = rgb(255, 190, 90),
-build = function(K)
-	K.hand()
-	local steel = rgb(32, 34, 40)
-	K.part(Vector3.new(0.85, 0.7, 1.5), CFrame.new(0, 0.15, -0.3), steel, M.Metal)
-	K.cylZ(0.7, 0.5, CFrame.new(0, 0.15, -1.3), BLK, M.Metal)
-	K.ball(0.34, CFrame.new(0, 0.15, -1.62), rgb(60, 120, 200), M.Glass, {Reflectance = 0.5})
-	local reels = {}
-	for i, z in ipairs({-0.05, -0.7}) do
-		local _, w = K.part(Vector3.new(0.14, 0.75, 0.75), CFrame.new(0, 0.75, z), rgb(160, 165, 175), M.Metal, {Shape = Enum.PartType.Cylinder})
-		reels[i] = {w, z}
-	end
-	local rec = K.ball(0.12, CFrame.new(0.32, 0.5, 0.2), rgb(255, 30, 30), M.Neon)
-	local top = new("Frame", {BackgroundColor3 = BLK, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 0), ZIndex = 0}, gui)
-	local bot = new("Frame", {BackgroundColor3 = BLK, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 0), AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), ZIndex = 0}, gui)
-	tw(top, 0.6, {Size = UDim2.new(1, 0, 0.1, 0)}); tw(bot, 0.6, {Size = UDim2.new(1, 0, 0.1, 0)})
-	K.add(function()
-		tw(top, 0.4, {Size = UDim2.new(1, 0, 0, 0)}); tw(bot, 0.4, {Size = UDim2.new(1, 0, 0, 0)}); Debris:AddItem(top, 0.5); Debris:AddItem(bot, 0.5)
-	end)
-	K.add(function() cam.CameraType = Enum.CameraType.Custom; cam.FieldOfView = 70 end)
-	cam.CameraType = Enum.CameraType.Scriptable
-	K.modes = {{r = 14, h = 5, sp = 0.35}, {r = 8, h = 2, sp = 0.6}, {r = 20, h = 12, sp = 0.2}}
-	K.mode, K.ang = 1, 0
-	K.loop(function(t, dt)
-		for _, r in ipairs(reels) do r[1].C0 = CFrame.new(0, 0.75, r[2]) * CFrame.Angles(t * 3, 0, 0) end
-		rec.Transparency = math.sin(t * 4) > 0 and 0 or 0.8
-		local r = K.c:FindFirstChild("HumanoidRootPart"); if not r then return end
-		local m = K.modes[K.mode]
-		K.ang = K.ang + dt * m.sp
-		local c = r.Position + Vector3.new(0, 1.5, 0)
-		local sh = Vector3.new(math.noise(t * 0.7, 1), math.noise(t * 0.8, 5), math.noise(t * 0.6, 9)) * 0.6
-		cam.FieldOfView = 50
-		cam.CFrame = CFrame.lookAt(c + Vector3.new(math.cos(K.ang) * m.r, m.h, math.sin(K.ang) * m.r) + sh, c)
-	end)
-end, act = function(K) K.mode = K.mode % #K.modes + 1 end}
-
-item{id = "giant", tab = 7, name = "Poção Gigante", icon = "🧪", desc = "Cresce suavemente enquanto segura (avatar R15).", c1 = rgb(80, 255, 120), c2 = rgb(0, 190, 160),
-build = function(K)
-	K.hand()
-	local green = rgb(80, 255, 120)
-	K.ball(0.95, CFrame.new(0, 0.05, 0), rgb(200, 255, 220), M.Glass, {Transparency = 0.45, Reflectance = 0.2})
-	local liq = K.ball(0.8, CFrame.new(0, -0.02, 0), green, M.Neon, {Transparency = 0.15})
-	K.cyl(0.55, 0.3, CFrame.new(0, 0.65, 0), rgb(200, 255, 220), M.Glass, {Transparency = 0.45})
-	K.cyl(0.22, 0.34, CFrame.new(0, 0.98, 0), rgb(120, 80, 45), M.Wood)
-	K.emit(liq, {Rate = 22, Lifetime = NumberRange.new(0.6, 1), Speed = NumberRange.new(0.5, 1.5), Acceleration = Vector3.new(0, 2, 0), EmissionDirection = Enum.NormalId.Top,
-		SpreadAngle = Vector2.new(40, 40), Size = NumberSequence.new(0.12, 0), LightEmission = 1, Color = ColorSequence.new(green)})
-	K.light(liq, green, 10, 1)
-	local h = hum()
-	local keys, olds = {"BodyHeightScale", "BodyWidthScale", "BodyDepthScale", "HeadScale"}, {}
-	for _, k in ipairs(keys) do local v = h and h:FindFirstChild(k); if v then olds[k] = v.Value end end
-	if next(olds) == nil then toast("Precisa de avatar R15 p/ crescer") return end
-	local r = hrp()
-	if r then ring(r.Position - Vector3.new(0, 3, 0), green, 24, 0.8) end
-	K.add(function() local hh = hum(); if hh then for k, v in pairs(olds) do local o = hh:FindFirstChild(k); if o then o.Value = v end end end end)
-	local cur = 1
-	K.loop(function(t, dt)
-		cur = cur + (2.5 - cur) * math.min(dt * 2.5, 1)
-		local hh = hum(); if not hh then return end
-		for k, v in pairs(olds) do local o = hh:FindFirstChild(k); if o then o.Value = v * cur end end
-	end)
-end}
-
-item{id = "lunar", tab = 7, name = "Botas Lunares", icon = "🚀", desc = "Gravidade baixa, jatos azuis e poeira ao pousar.", c1 = rgb(120, 170, 255), c2 = rgb(255, 150, 60),
-build = function(K)
-	local old = Workspace.Gravity
-	Workspace.Gravity = 45
-	K.add(function() Workspace.Gravity = old end)
-	local fl, dust = {}, {}
-	for _, f in ipairs(feet(K.c)) do
-		K.on(f.p, function()
-			local sz = f.p.Size
-			K.part(Vector3.new(sz.X + 0.14, f.h + 0.1, sz.Z + 0.14), CFrame.new(0, f.y, 0), rgb(60, 64, 76), M.Metal)
-			K.part(Vector3.new(sz.X + 0.18, 0.08, sz.Z + 0.18), CFrame.new(0, f.y + f.h / 2 - 0.05, 0), rgb(0, 220, 255), M.Neon)
-			local nz = K.cyl(0.2, 0.3, CFrame.new(0, f.y - f.h / 2 - 0.08, 0), BLK, M.Metal)
-			fl[#fl + 1] = K.emit(nz, {Rate = 90, Enabled = false, EmissionDirection = Enum.NormalId.Bottom, Lifetime = NumberRange.new(0.25, 0.4), Speed = NumberRange.new(6, 9),
-				SpreadAngle = Vector2.new(6, 6), Size = NumberSequence.new(0.45, 0), LightEmission = 1, Color = ColorSequence.new(rgb(255, 170, 60), rgb(80, 160, 255))})
-			dust[#dust + 1] = K.emit(nz, {Rate = 0, EmissionDirection = Enum.NormalId.Bottom, Lifetime = NumberRange.new(0.5, 0.9), Speed = NumberRange.new(4, 8),
-				SpreadAngle = Vector2.new(90, 90), Size = NumberSequence.new(0.6, 2), Transparency = NumberSequence.new(0.4, 1), Color = ColorSequence.new(rgb(190, 190, 200))})
-		end)
-	end
-	local was = false
-	K.loop(function()
-		local h = hum(); if not h then return end
-		local air = h.FloorMaterial == Enum.Material.Air
-		for _, e in ipairs(fl) do e.Enabled = air end
-		if was and not air then for _, e in ipairs(dust) do e:Emit(14) end end
-		was = air
-	end)
-end}
-
----------------------------------------------------------------- TAB 8: MUNDO
-item{id = "snow", tab = 8, name = "Globo de Neve", icon = "❄️", desc = "Neve cai ao seu redor enquanto você segura.", c1 = rgb(170, 220, 255), c2 = rgb(255, 255, 255),
-build = function(K)
-	K.hand()
-	K.cyl(0.3, 1.0, CFrame.new(0, -0.5, 0), rgb(110, 70, 40), M.Wood)
-	K.cyl(0.08, 1.15, CFrame.new(0, -0.32, 0), rgb(220, 175, 70), M.Metal)
-	K.ball(1.35, CFrame.new(0, 0.3, 0), rgb(210, 235, 255), M.Glass, {Transparency = 0.6, Reflectance = 0.2})
-	K.part(Vector3.new(0.4, 0.28, 0.35), CFrame.new(0, -0.1, 0), rgb(200, 90, 70))
-	K.part(Vector3.new(0.46, 0.06, 0.4), CFrame.new(0, 0.07, 0), WHT)
-	K.part(Vector3.new(0.12, 0.12, 0.02), CFrame.new(0.08, -0.08, -0.18), rgb(255, 220, 120), M.Neon)
-	K.part(Vector3.new(0.14, 0.2, 0.14), CFrame.new(-0.35, 0.0, 0.1), rgb(30, 110, 60))
-	local snowE = K.emit(K.part(Vector3.new(0.9, 0.2, 0.9), CFrame.new(0, 0.65, 0), WHT, nil, {Transparency = 1}),
-		{Rate = 25, Lifetime = NumberRange.new(1.5, 2.5), Speed = NumberRange.new(0.1, 0.4), Acceleration = Vector3.new(0, -0.6, 0), Size = NumberSequence.new(0.05), LightEmission = 0.6})
-	K.light(K.base, rgb(255, 220, 150), 8, 0.6)
-	local sp = K.add(wpart(Vector3.new(90, 1, 90), WHT, nil, {Transparency = 1}))
-	new("ParticleEmitter", {Rate = 220, Lifetime = NumberRange.new(5, 7), Speed = NumberRange.new(12, 16), EmissionDirection = Enum.NormalId.Bottom,
-		Size = NumberSequence.new(0.3), LightEmission = 0.5, Acceleration = Vector3.new(2, 0, 0)}, sp)
-	K.loop(function(t) sp.Position = cam.CFrame.Position + Vector3.new(0, 35, 0); if math.floor(t * 0.5) ~= K.sw then K.sw = math.floor(t * 0.5); snowE:Emit(25) end end)
-end}
-
-item{id = "lantern", tab = 8, name = "Lanterna Vagalume", icon = "🏮", desc = "Vagalumes piscando ao seu redor e na lanterna.", c1 = rgb(255, 210, 90), c2 = rgb(255, 130, 50),
-build = function(K)
-	K.hand()
-	local iron = rgb(40, 36, 34)
-	K.cyl(0.9, 0.6, CFrame.new(0, 0.4, 0), rgb(255, 230, 170), M.Glass, {Transparency = 0.7})
-	K.cyl(0.08, 0.8, CFrame.new(0, -0.05, 0), iron, M.Metal); K.cyl(0.08, 0.8, CFrame.new(0, 0.85, 0), iron, M.Metal)
-	K.cyl(0.18, 0.5, CFrame.new(0, 0.97, 0), iron, M.Metal)
-	for i = 1, 4 do local a = i * math.pi / 2; K.rod(Vector3.new(math.cos(a) * 0.3, -0.05, math.sin(a) * 0.3), Vector3.new(math.cos(a) * 0.3, 0.85, math.sin(a) * 0.3), 0.05, iron, M.Metal) end
-	for i = 0, 5 do
-		local a1, a2 = i / 6 * math.pi, (i + 1) / 6 * math.pi
-		K.rod(Vector3.new(math.cos(a1) * 0.3, 1.05 + math.sin(a1) * 0.3, 0), Vector3.new(math.cos(a2) * 0.3, 1.05 + math.sin(a2) * 0.3, 0), 0.04, iron, M.Metal)
-	end
-	local flame = K.ball(0.28, CFrame.new(0, 0.3, 0), rgb(255, 190, 80), M.Neon, {Transparency = 0.2})
-	local L = K.light(flame, rgb(255, 190, 90), 20, 2)
-	local inner = {}
-	for i = 1, 6 do inner[i] = {K.ball(0.07, CFrame.new(), rgb(255, 240, 120), M.Neon), rnd(0, 6.28)} end
-	local ff = {}
-	for i = 1, 24 do
-		local p = K.add(wpart(Vector3.one * 0.3, rgb(255, 240, 120), M.Neon, {Shape = Enum.PartType.Ball}))
-		local l = new("PointLight", {Color = rgb(255, 240, 120), Range = 6}, p)
-		ff[i] = {p = p, l = l, s = Vector3.new(math.random(), math.random(), math.random()) * 6.28, r = math.random(6, 16)}
-	end
-	K.loop(function(t)
-		flame.Size = Vector3.one * (0.28 + math.noise(t * 6, 2) * 0.06); L.Brightness = 2 + math.noise(t * 8, 4) * 1.2
-		for i, d in ipairs(inner) do
-			local _, w = nil, d[1]:FindFirstChildOfClass("Weld")
-			w.C0 = CFrame.new(math.cos(t * 1.3 + d[2]) * 0.2, 0.4 + math.sin(t * 2 + d[2] * 2) * 0.25, math.sin(t * 1.3 + d[2]) * 0.2)
-			d[1].Transparency = math.sin(t * 5 + i) > 0 and 0 or 0.6
-		end
-		local r = K.c:FindFirstChild("HumanoidRootPart"); if not r then return end
-		for _, d in ipairs(ff) do
-			d.p.Position = r.Position + Vector3.new(math.cos(t * 0.4 + d.s.X) * d.r, 2 + math.sin(t * 0.7 + d.s.Y) * 3, math.sin(t * 0.5 + d.s.Z) * d.r)
-			local b = (math.sin(t * 3 + d.s.Z) + 1) / 2
-			d.p.Transparency = 1 - b; d.l.Brightness = b * 1.5
-		end
-	end)
-end}
-
-item{id = "neon", tab = 8, name = "Tubo Neon", icon = "💡", desc = "Transforma o mundo em noite neon com bloom.", c1 = rgb(255, 60, 200), c2 = rgb(80, 120, 255),
-build = function(K)
-	K.hand()
-	K.cyl(2.6, 0.22, CFrame.new(0, 0.6, 0), rgb(255, 60, 200), M.Neon)
-	K.cyl(0.22, 0.34, CFrame.new(0, -0.75, 0), rgb(60, 60, 70), M.Metal); K.cyl(0.22, 0.34, CFrame.new(0, 1.95, 0), rgb(60, 60, 70), M.Metal)
-	K.part(Vector3.new(0.4, 0.5, 0.4), CFrame.new(0, 0, 0), BLK, M.Metal)
-	local tube = K.add(K.base:GetChildren()[1])
-	local tubeP
-	for _, it in ipairs(K.items) do if it:IsA("BasePart") and it.Material == M.Neon then tubeP = it break end end
-	local lt = K.light(tubeP, rgb(255, 60, 200), 20, 2)
-	local ct, br = Lighting.ClockTime, Lighting.Brightness
-	Lighting.ClockTime, Lighting.Brightness = 0, 1.5
-	local cc = K.add(new("ColorCorrectionEffect", {Tint = rgb(190, 150, 255), Saturation = 0.5, Contrast = 0.2}, Lighting))
-	K.add(new("BloomEffect", {Intensity = 1.2, Size = 40, Threshold = 0.8}, Lighting))
-	K.add(function() Lighting.ClockTime, Lighting.Brightness = ct, br end)
-	K.loop(function(t)
-		local c = Color3.fromHSV((t * 0.08 + 0.8) % 1, 0.85, 1)
-		tubeP.Color, lt.Color = c, c
-		cc.Tint = c:Lerp(WHT, 0.45)
-		lt.Brightness = 2 + (math.noise(t * 20, 1) > 0.45 and -1.2 or 0)
-	end)
-end}
-
------------------------------------------------------------------- sistema de Tools
-local function findTool(id)
-	for _, par in ipairs({lp:FindFirstChildOfClass("Backpack"), lp.Character}) do
-		if par then for _, t in ipairs(par:GetChildren()) do if t:IsA("Tool") and t:GetAttribute("AngelItem") == id then return t end end end
-	end
-end
-local function mkTool(def)
-	local tool = Instance.new("Tool")
-	tool.Name, tool.RequiresHandle, tool.CanBeDropped, tool.ToolTip = def.name, false, false, def.desc
-	tool:SetAttribute("AngelItem", def.id)
-	local K
-	tool.Equipped:Connect(function()
-		local c = lp.Character; if not c then return end
-		if K then K.clean() end
-		K = ctx(c)
-		local ok, e = pcall(def.build, K)
-		if not ok then warn("[AngelHub] " .. def.name .. ": " .. tostring(e)); K.clean(); K = nil end
-	end)
-	tool.Unequipped:Connect(function() if K then K.clean(); K = nil end end)
-	tool.Destroying:Connect(function() if K then K.clean(); K = nil end end)
-	tool.Activated:Connect(function()
-		if K and def.act then local ok, e = pcall(def.act, K); if not ok then warn("[AngelHub] " .. tostring(e)) end end
-	end)
-	return tool
-end
-onKill(function()
-	for _, d in ipairs(D) do local t = findTool(d.id); if t then t:Destroy() end end
+local ok = xpcall(main, function(err)
+    _G.__AGN_POOL_ERRO = tostring(err)
 end)
-
------------------------------------------------------------------- UI
-local TABS = {{"Asas", "🪽"}, {"Drones", "🚁"}, {"Spray", "🎨"}, {"Poderes", "⚡"}, {"Trajes", "🕷️"}, {"Arcano", "🔮"}, {"Corpo & Câmera", "🎥"}, {"Mundo", "🌌"}}
-local isOpen, curTab, fitScale = false, 1, 1
-
-local function drag(handle, target, onClick)
-	local dragging, moved, start, spos = false, false
-	handle.InputBegan:Connect(function(i)
-		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-			dragging, moved, start, spos = true, false, i.Position, target.Position
-			i.Changed:Connect(function()
-				if i.UserInputState == Enum.UserInputState.End then dragging = false; if not moved and onClick then onClick() end end
-			end)
-		end
-	end)
-	local c = UIS.InputChanged:Connect(function(i)
-		if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
-			local d = i.Position - start
-			if d.Magnitude > 8 then moved = true end
-			if moved then target.Position = UDim2.new(spos.X.Scale, spos.X.Offset + d.X, spos.Y.Scale, spos.Y.Offset + d.Y) end
-		end
-	end)
-	onKill(function() c:Disconnect() end)
-end
-
--- pílula minimizada
-local pill = new("CanvasGroup", {Name = "Pill", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, -70), Size = UDim2.fromOffset(190, 40),
-	BackgroundColor3 = C.bg, BackgroundTransparency = 0.05, Visible = false}, gui)
-corner(pill, "full")
-local pst = stroke(pill, C.a1, 1.4, 0.2); grad(pst, C.a1, C.a2, 0)
-new("UIGradient", {Transparency = NumberSequence.new(0.9, 1), Rotation = 90}, new("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = WHT, BorderSizePixel = 0}, pill))
-local pscale = new("UIScale", {}, pill)
-local orb = new("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(24, 20), Size = UDim2.fromOffset(14, 14), BackgroundColor3 = WHT}, pill)
-corner(orb, "full"); grad(orb, C.a1, C.a2, 45)
-TS:Create(orb, TweenInfo.new(1.2, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), {Size = UDim2.fromOffset(9, 9), BackgroundTransparency = 0.4}):Play()
-local ptl = new("TextLabel", {Position = UDim2.fromOffset(42, 0), Size = UDim2.fromOffset(110, 40), BackgroundTransparency = 1, Text = "ANGEL HUB", Font = Enum.Font.GothamBold,
-	TextSize = 13, TextColor3 = WHT, TextXAlignment = Enum.TextXAlignment.Left}, pill)
-grad(ptl, C.txt, C.a2, 0)
-new("TextLabel", {Position = UDim2.fromOffset(152, 0), Size = UDim2.fromOffset(28, 40), BackgroundTransparency = 1, Text = "⌄", Font = Enum.Font.GothamBold, TextSize = 18, TextColor3 = C.dim}, pill)
-
--- menu
-local Root = new("CanvasGroup", {Name = "Menu", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(590, 370),
-	BackgroundTransparency = 1, GroupTransparency = 1, Visible = false}, gui)
-local sc = new("UIScale", {}, Root)
-local Panel = new("Frame", {Position = UDim2.fromOffset(92, 12), Size = UDim2.fromOffset(486, 346), BackgroundColor3 = C.bg, BackgroundTransparency = 0.06}, Root)
-corner(Panel, 28)
-grad(stroke(Panel, C.a1, 1.4, 0.25), C.a1, C.a2, 35)
-new("UIGradient", {Transparency = NumberSequence.new(0.92, 1), Rotation = 90}, new("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = WHT, BorderSizePixel = 0}, Panel))
-corner(Panel:FindFirstChildOfClass("Frame"), 28)
-
-local title = new("TextLabel", {Position = UDim2.fromOffset(24, 12), Size = UDim2.fromOffset(220, 22), BackgroundTransparency = 1, Text = "ANGEL HUB", Font = Enum.Font.GothamBold,
-	TextSize = 18, TextColor3 = WHT, TextXAlignment = Enum.TextXAlignment.Left}, Panel)
-grad(title, C.a1, C.a2, 0)
-local sub = new("TextLabel", {Position = UDim2.fromOffset(24, 34), Size = UDim2.fromOffset(300, 16), BackgroundTransparency = 1, Text = "", Font = Enum.Font.GothamMedium,
-	TextSize = 11, TextColor3 = C.dim, TextXAlignment = Enum.TextXAlignment.Left}, Panel)
-local hit = new("Frame", {Size = UDim2.new(1, -60, 0, 58), BackgroundTransparency = 1}, Panel)
-local close = new("TextButton", {Position = UDim2.fromOffset(436, 14), Size = UDim2.fromOffset(30, 30), BackgroundColor3 = WHT, BackgroundTransparency = 0.93, Text = "✕",
-	Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = C.dim, AutoButtonColor = false}, Panel)
-corner(close, "full")
-close.MouseEnter:Connect(function() tw(close, 0.2, {BackgroundTransparency = 0.8, TextColor3 = WHT}) end)
-close.MouseLeave:Connect(function() tw(close, 0.2, {BackgroundTransparency = 0.93, TextColor3 = C.dim}) end)
-local sep = new("Frame", {Position = UDim2.fromOffset(20, 58), Size = UDim2.fromOffset(446, 1), BackgroundColor3 = WHT, BorderSizePixel = 0}, Panel)
-new("UIGradient", {Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, 0.6), NumberSequenceKeypoint.new(1, 1)})}, sep)
-
-local Body = new("ScrollingFrame", {Position = UDim2.fromOffset(12, 66), Size = UDim2.fromOffset(462, 268), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3,
-	ScrollBarImageColor3 = C.a1, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y}, Panel)
-new("UIGridLayout", {CellSize = UDim2.fromOffset(146, 252), CellPadding = UDim2.fromOffset(8, 8), SortOrder = Enum.SortOrder.LayoutOrder}, Body)
-new("UIPadding", {PaddingLeft = UDim.new(0, 4), PaddingTop = UDim.new(0, 4)}, Body)
-
-local tbox = new("Frame", {AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -12), Size = UDim2.fromOffset(250, 30), BackgroundColor3 = C.bg, BackgroundTransparency = 1, ZIndex = 5}, Panel)
-corner(tbox, "full")
-local tst = stroke(tbox, C.a2, 1, 1)
-local tlab = new("TextLabel", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "", Font = Enum.Font.GothamMedium, TextSize = 11, TextColor3 = WHT, TextTransparency = 1, ZIndex = 6}, tbox)
-local tgen = 0
-toast = function(msg)
-	tgen = tgen + 1; local g = tgen
-	tlab.Text = msg
-	tw(tbox, 0.25, {BackgroundTransparency = 0.05}); tw(tlab, 0.25, {TextTransparency = 0}); tw(tst, 0.25, {Transparency = 0.2})
-	task.delay(1.8, function()
-		if g == tgen then tw(tbox, 0.4, {BackgroundTransparency = 1}); tw(tlab, 0.4, {TextTransparency = 1}); tw(tst, 0.4, {Transparency = 1}) end
-	end)
-end
-
--- trilho de abas flutuante
-local Rail = new("Frame", {Position = UDim2.fromOffset(12, 12), Size = UDim2.fromOffset(66, 346), BackgroundColor3 = C.bg, BackgroundTransparency = 0.06}, Root)
-corner(Rail, "full")
-grad(stroke(Rail, C.a2, 1.4, 0.3), C.a2, C.a1, 90)
-local Sel = new("Frame", {Position = UDim2.fromOffset(13, 9), Size = UDim2.fromOffset(40, 40), BackgroundColor3 = WHT}, Rail)
-corner(Sel, "full"); grad(Sel, C.a1, C.a2, 45)
-stroke(Sel, WHT, 1.2, 0.75)
-local tabBtns = {}
-local bridge = new("Frame", {Size = UDim2.fromOffset(14, 2), BackgroundColor3 = WHT, BorderSizePixel = 0}, Root)
-grad(bridge, C.a2, C.a1, 0); corner(bridge, "full")
-local dotA = new("Frame", {Size = UDim2.fromOffset(6, 6), BackgroundColor3 = C.a2}, Root); corner(dotA, "full")
-local dotB = new("Frame", {Size = UDim2.fromOffset(6, 6), BackgroundColor3 = C.a1}, Root); corner(dotB, "full")
-
-local floaters, setters = {}, {}
-local function hasTool(id) return findTool(id) ~= nil end
-
-local function toggleItem(def)
-	local ex = findTool(def.id)
-	if ex then
-		ex:Destroy(); if setters[def.id] then setters[def.id](false) end
-		toast(def.name .. " removido") return
-	end
-	local bp = lp:FindFirstChildOfClass("Backpack")
-	if not bp then toast("Inventário não encontrado") return end
-	mkTool(def).Parent = bp
-	if setters[def.id] then setters[def.id](true) end
-	toast(def.name .. " no inventário · segure p/ usar")
-end
-
-local function buildCard(def, n)
-	local card = new("CanvasGroup", {BackgroundColor3 = C.card, BackgroundTransparency = 0.1, GroupTransparency = 1, LayoutOrder = n}, Body)
-	corner(card, 20)
-	local cs = stroke(card, WHT, 1, 0.9)
-	local csc = new("UIScale", {Scale = 0.9}, card)
-	local stage = new("Frame", {Position = UDim2.fromOffset(8, 8), Size = UDim2.fromOffset(130, 112), BackgroundColor3 = WHT}, card)
-	corner(stage, 15)
-	local sg = grad(stage, def.c1:Lerp(BLK, 0.55), def.c2:Lerp(BLK, 0.55), 30)
-	local glow = new("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(76, 76), BackgroundColor3 = def.c1, BackgroundTransparency = 0.6}, stage)
-	corner(glow, "full"); new("UIGradient", {Transparency = NumberSequence.new(0.2, 1), Rotation = 90}, glow)
-	local icon = new("TextLabel", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(80, 80), BackgroundTransparency = 1, Text = def.icon, TextSize = 46}, stage)
-	new("TextLabel", {Position = UDim2.fromOffset(10, 126), Size = UDim2.fromOffset(126, 18), BackgroundTransparency = 1, Text = def.name, Font = Enum.Font.GothamBold, TextSize = 13,
-		TextColor3 = C.txt, TextXAlignment = Enum.TextXAlignment.Left}, card)
-	new("TextLabel", {Position = UDim2.fromOffset(10, 146), Size = UDim2.fromOffset(126, 52), BackgroundTransparency = 1, Text = def.desc, Font = Enum.Font.GothamMedium, TextSize = 10.5,
-		TextColor3 = C.dim, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextWrapped = true}, card)
-	local btn = new("TextButton", {Position = UDim2.fromOffset(10, 206), Size = UDim2.fromOffset(126, 34), BackgroundColor3 = WHT, Text = "", AutoButtonColor = false}, card)
-	corner(btn, "full")
-	local bg = grad(btn, C.a1, C.a2, 0)
-	local bs = stroke(btn, C.ok, 1.2, 1)
-	local bl = new("TextLabel", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "PEGAR ITEM", Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = WHT}, btn)
-	local bsc = new("UIScale", {}, btn)
-	local function setOwned(o)
-		if o then
-			tw(btn, 0.3, {BackgroundColor3 = rgb(18, 40, 34)}); bg.Enabled = false; tw(bs, 0.3, {Transparency = 0.1}); bl.Text = "✓ NO INVENTÁRIO"; bl.TextColor3 = C.ok
-		else
-			tw(btn, 0.3, {BackgroundColor3 = WHT}); bg.Enabled = true; tw(bs, 0.3, {Transparency = 1}); bl.Text = "PEGAR ITEM"; bl.TextColor3 = WHT
-		end
-	end
-	setters[def.id] = setOwned
-	setOwned(hasTool(def.id))
-	btn.MouseButton1Down:Connect(function() tw(bsc, 0.1, {Scale = 0.93}) end)
-	btn.MouseButton1Up:Connect(function() tw(bsc, 0.25, {Scale = 1}, Enum.EasingStyle.Back) end)
-	btn.MouseLeave:Connect(function() tw(bsc, 0.2, {Scale = 1}) end)
-	btn.MouseButton1Click:Connect(function() toggleItem(def) end)
-	card.MouseEnter:Connect(function() tw(cs, 0.25, {Transparency = 0.45, Color = def.c1}) end)
-	card.MouseLeave:Connect(function() tw(cs, 0.25, {Transparency = 0.9, Color = WHT}) end)
-	floaters[#floaters + 1] = {icon = icon, g = sg, ph = n * 1.7}
-	task.delay((n - 1) * 0.07, function()
-		if card.Parent then tw(card, 0.4, {GroupTransparency = 0}); tw(csc, 0.5, {Scale = 1}, Enum.EasingStyle.Back) end
-	end)
-end
-
-local function setTab(i)
-	curTab = i
-	for _, c in ipairs(Body:GetChildren()) do if c:IsA("CanvasGroup") then c:Destroy() end end
-	floaters, setters = {}, {}
-	local n = 0
-	for _, def in ipairs(D) do if def.tab == i then n = n + 1; buildCard(def, n) end end
-	sub.Text = TABS[i][1] .. "  ·  " .. n .. " itens"
-	Body.CanvasPosition = Vector2.zero
-	tw(Sel, 0.45, {Position = UDim2.fromOffset(13, 9 + (i - 1) * 41)}, Enum.EasingStyle.Back)
-	for k, b in ipairs(tabBtns) do tw(b, 0.3, {TextTransparency = k == i and 0 or 0.45}) end
-end
-
-for i, t in ipairs(TABS) do
-	local b = new("TextButton", {Position = UDim2.fromOffset(15, 11 + (i - 1) * 41), Size = UDim2.fromOffset(36, 36), BackgroundTransparency = 1, Text = t[2], TextSize = 18,
-		TextTransparency = 0.45, AutoButtonColor = false, ZIndex = 3}, Rail)
-	b.MouseButton1Click:Connect(function() if curTab ~= i then setTab(i) end end)
-	tabBtns[i] = b
-end
-
-local function fit()
-	local v = cam.ViewportSize
-	fitScale = math.clamp(math.min((v.X - 16) / 590, (v.Y - 16) / 370), 0.45, 1.15)
-	if isOpen then sc.Scale = fitScale end
-end
-fit()
-local vc = cam:GetPropertyChangedSignal("ViewportSize"):Connect(fit)
-onKill(function() vc:Disconnect() end)
-
-local function setOpen(v)
-	if v == isOpen then return end
-	isOpen = v
-	if v then
-		setTab(curTab)
-		Root.Visible = true; Root.GroupTransparency = 1; sc.Scale = fitScale * 0.86
-		tw(sc, 0.5, {Scale = fitScale}, Enum.EasingStyle.Back); tw(Root, 0.3, {GroupTransparency = 0}); tw(blur, 0.4, {Size = 12})
-		tw(pill, 0.25, {GroupTransparency = 1}); task.delay(0.25, function() if isOpen then pill.Visible = false end end)
-	else
-		tw(sc, 0.3, {Scale = fitScale * 0.9}); tw(Root, 0.28, {GroupTransparency = 1}); tw(blur, 0.3, {Size = 0})
-		pill.Visible = true; pill.GroupTransparency = 1; tw(pill, 0.35, {GroupTransparency = 0})
-		task.delay(0.3, function() if not isOpen then Root.Visible = false end end)
-	end
-end
-close.MouseButton1Click:Connect(function() setOpen(false) end)
-drag(hit, Root)
-drag(pill, pill, function() setOpen(true) end)
-pill.InputBegan:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then tw(pscale, 0.1, {Scale = 0.94}) end end)
-pill.InputEnded:Connect(function() tw(pscale, 0.25, {Scale = 1}, Enum.EasingStyle.Back) end)
-local kb = UIS.InputBegan:Connect(function(i, gp) if not gp and i.KeyCode == Enum.KeyCode.RightShift then setOpen(not isOpen) end end)
-onKill(function() kb:Disconnect() end)
-
--- animação contínua (aba flutuando, ícones, ponte de luz)
-local bridgeRel = 29
-local uiLoop = RS.RenderStepped:Connect(function(dt)
-	if not isOpen then return end
-	local t = os.clock()
-	local bob = math.sin(t * 1.4) * 3
-	Rail.Position = UDim2.fromOffset(12, 12 + bob)
-	bridgeRel = bridgeRel + ((29 + (curTab - 1) * 41) - bridgeRel) * math.min(dt * 12, 1)
-	local y = 12 + bob + bridgeRel
-	bridge.Position = UDim2.fromOffset(78, y - 1)
-	dotA.Position = UDim2.fromOffset(75, y - 3); dotB.Position = UDim2.fromOffset(88, y - 3)
-	bridge.BackgroundTransparency = 0.1 + (math.sin(t * 4) + 1) * 0.1
-	for _, f in ipairs(floaters) do
-		if f.icon.Parent then
-			f.icon.Position = UDim2.new(0.5, 0, 0.5, math.sin(t * 2 + f.ph) * 5)
-			f.icon.Rotation = math.sin(t * 1.3 + f.ph) * 6
-			f.g.Rotation = (t * 25 + f.ph * 30) % 360
-		end
-	end
-end)
-onKill(function() uiLoop:Disconnect() end)
-
-respawnConn = lp.CharacterAdded:Connect(function() task.wait(0.6); if isOpen then setTab(curTab) end end)
-onKill(function() respawnConn:Disconnect() end)
-
------------------------------------------------------------------- intro
-do
-	local f = new("Frame", {BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1)}, gui)
-	local lbl = new("TextLabel", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 10), Size = UDim2.fromOffset(520, 50), BackgroundTransparency = 1,
-		Text = "ANGEL HUB EXECUTADO", Font = Enum.Font.GothamBold, TextSize = 26, TextColor3 = WHT, TextTransparency = 1}, f)
-	grad(lbl, C.txt, C.a2, 0)
-	local st = new("UIStroke", {Color = C.a1, Thickness = 1.5, Transparency = 1}, lbl)
-	local line = new("Frame", {AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0.5, 30), Size = UDim2.fromOffset(0, 2), BackgroundColor3 = WHT, BorderSizePixel = 0}, f)
-	corner(line, "full"); grad(line, C.a1, C.a2, 0)
-	tw(lbl, 0.5, {TextTransparency = 0, Position = UDim2.fromScale(0.5, 0.5)}); tw(st, 0.5, {Transparency = 0.5}); tw(line, 0.7, {Size = UDim2.fromOffset(260, 2)})
-	task.delay(1.4, function() tw(lbl, 0.6, {TextTransparency = 1}); tw(st, 0.6, {Transparency = 1}); tw(line, 0.6, {BackgroundTransparency = 1, Size = UDim2.fromOffset(0, 2)}) end)
-	task.delay(2.05, function()
-		f:Destroy()
-		pill.Visible = true
-		tw(pill, 0.8, {Position = UDim2.new(0.5, 0, 0, 14)}, Enum.EasingStyle.Back)
-	end)
+if not ok then
+    systemNotify("AGN MENU", "Não foi possível iniciar o menu.")
 end
