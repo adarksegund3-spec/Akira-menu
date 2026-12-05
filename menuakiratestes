@@ -1,8 +1,11 @@
 --[[
     AGN MENU • Sinuca
-    Versão 8.1
-    UI: WindUI (github.com/Footagesus/WindUI)
+    Versão 9.0
+    UI: WindUI oficial (github.com/Footagesus/WindUI)
 ]]
+
+-- Créditos exibidos no menu (troque aqui se quiser)
+local CREDITS = "Angel"
 
 for _, key in ipairs({ "__AGN_POOL", "__POOLGOD" }) do
     local old = _G[key]
@@ -31,6 +34,7 @@ local function main()
     local TweenService = game:GetService("TweenService")
     local UserInputService = game:GetService("UserInputService")
     local ReplicatedStorage = game:GetService("ReplicatedStorage")
+    local VirtualUser = game:GetService("VirtualUser")
 
     local player = Players.LocalPlayer
     while not player do
@@ -110,23 +114,28 @@ local function main()
     end
 
     local Config = {
+        -- guias
         GodGuides = true,
         LongLines = true,
-        LineLength = 220,
+        LineLength = 260,
         AimAssist = true,
         StickyAim = false,
         Highlight = true,
         OppAim = true,
         GroupOverride = "Auto",
         AutoPlaceBIH = true,
-        AutoPlay = false,
-        AutoDelay = 0.7,
         PocketMarkers = true,
-        GuideOpacity = 0.85,
+        GuideOpacity = 0.9,
         SpinPreset = "Center",
         -- linhas
         LineThickness = 2.5,
-        LineFilter = "Todas",      -- Todas | Minhas | Inimigas | Escolhidas
+        CueThickness = 1.0,
+        TargetThickness = 1.0,
+        DeflectThickness = 1.0,
+        LineStyle = "Gradiente",   -- Gradiente | Sólida | Tracejada
+        LineBounces = 4,
+        LineGlow = true,
+        LineFilter = "Todas",      -- Todas | Minhas | Inimigas | Lisas (1-7) | Listradas (9-15) | Só a bola 8 | Escolhidas
         LineBalls = {},            -- [número] = true (usado em "Escolhidas")
         LineVersion = 0,
         ShowCueLine = true,
@@ -134,19 +143,41 @@ local function main()
         ShowDeflect = true,
         ShowGhostRing = true,
         ShowGhostDots = true,
+        ShowBallTags = true,
         PocketRoutes = false,
-        -- ritmo da mira automática
+        -- jogo automático
+        AutoPlay = false,
+        AntiAFK = true,
+        AutoDelay = 1.0,
+        HumanProfile = "Natural",  -- Rápido | Natural | Cuidadoso
+        Variance = 0.25,
+        Wander = true,
         AimSpeed = 1.0,
-        AimHold = 1.0,
-        ChargeTime = 0.55,
+        AimHold = 0.9,
+        ChargeTime = 0.6,
+        -- assistente IA
+        AI = true,
+        AIHint = true,
+        AICard = true,
+        AIFingerAuto = true,
+        AIMagnet = true,
+        MagnetRadius = 4.5,
+        MagnetSpeed = 1.0,
+        Stabilize = true,
+        StabilizeTol = 7,
+        AINotify = true,
+        AIShowRest = true,
         -- visual
         Shimmer = true,
+        ShimmerStrength = 1.0,
     }
 
     local Theme = {
-        Card = Color3.fromRGB(25, 27, 38),
-        Text = Color3.fromRGB(236, 239, 250),
-        Accent = Color3.fromRGB(109, 139, 255),
+        Card = Color3.fromRGB(10, 12, 18),
+        Text = Color3.fromRGB(233, 236, 245),
+        Muted = Color3.fromRGB(138, 146, 170),
+        Accent = Color3.fromRGB(122, 162, 255),
+        AI = Color3.fromRGB(64, 220, 255),
         Good = Color3.fromRGB(0, 230, 118),
         Bad = Color3.fromRGB(255, 68, 68),
         Warn = Color3.fromRGB(255, 200, 0),
@@ -168,7 +199,17 @@ local function main()
     local Live = { Input = nil, Rules = nil }
     local UI = {}
 
-    local function notify(title, body, color)
+    -- Estados compartilhados entre ações, desenho e laços por quadro
+    local Auto = { busy = false, busySince = 0, placed = false, turnKey = nil, cooldown = 0 }
+    local Magnet = {
+        pocket = nil, ball = nil, dir = nil, key = nil,
+        anchorPointer = nil, lastPointer = nil,
+        cooldownUntil = 0, blocked = nil, flashUntil = 0,
+    }
+    local Finger = { start = nil, armedAt = 0, total = 3.7 }
+    local AIState = { turn = nil, notifyTurn = nil, fingerTurn = nil }
+
+    local function notify(title, body)
         pcall(function()
             WindUI:Notify({
                 Title = title,
@@ -426,6 +467,12 @@ local function main()
             return isLegalFirst(number)
         elseif filter == "Inimigas" then
             return not isLegalFirst(number)
+        elseif filter == "Lisas (1-7)" then
+            return number >= 1 and number <= 7
+        elseif filter == "Listradas (9-15)" then
+            return number >= 9 and number <= 15
+        elseif filter == "Só a bola 8" then
+            return number == 8
         end
         return Config.LineBalls[number] == true
     end
@@ -921,11 +968,44 @@ local function main()
     end
 
     ----------------------------------------------------------------------
-    -- Ações (movimento automático em ritmo natural: desliza, assenta, carrega e só então taca)
+    -- Ações (mira humanizada: olha a mesa, desliza, passa um pouco, corrige, assenta, carrega e taca)
     ----------------------------------------------------------------------
     local Actions = {}
     local anim
     local viewController
+
+    local PROFILES = {
+        ["Rápido"]    = { speed = 1.5,  hold = 0.55, charge = 0.65, over = 0.45, fixes = 1, tremor = 0.5, react = 0.6, minHold = 0.25 },
+        ["Natural"]   = { speed = 1.0,  hold = 1.0,  charge = 1.0,  over = 1.0,  fixes = 2, tremor = 1.0, react = 1.0, minHold = 0.45 },
+        ["Cuidadoso"] = { speed = 0.75, hold = 1.5,  charge = 1.25, over = 0.8,  fixes = 3, tremor = 0.8, react = 1.5, minHold = 0.7 },
+    }
+
+    local function profile()
+        return PROFILES[Config.HumanProfile] or PROFILES["Natural"]
+    end
+
+    local function vary(x, amount)
+        amount = amount or Config.Variance
+        return x * (1 + (math.random() * 2 - 1) * amount)
+    end
+
+    local function angleDiff(a, b)
+        return (b - a + math.pi) % (2 * math.pi) - math.pi
+    end
+
+    local function minJerk(t)
+        return t * t * t * (10 - 15 * t + 6 * t * t)
+    end
+
+    -- Posição do ponteiro (mouse ou dedo), usada para saber se o jogador está mexendo na mira
+    local function pointerPos()
+        local input = Live.Input
+        local mv = input and input.Mouse and input.Mouse.mouseViewport
+        if typeof(mv) == "Vector2" then
+            return mv
+        end
+        return UserInputService:GetMouseLocation()
+    end
 
     local function lockAim(input)
         input.AimLocked = true
@@ -938,8 +1018,47 @@ local function main()
         return anim ~= nil
     end
 
+    -- Plano do movimento: trajeto principal passando um pouco do alvo e correções cada vez menores
+    local function planGlide(fromA, toA, quick)
+        local P = profile()
+        local delta = angleDiff(fromA, toA)
+        local mag = math.abs(delta)
+        local sign = delta >= 0 and 1 or -1
+        local speed = math.max(Config.AimSpeed * P.speed, 0.2)
+        local main = math.clamp(vary((0.42 + mag * 0.85) / speed), 0.28, 3.4)
+        if quick then
+            main = main * 0.7
+        end
+
+        local goal = fromA + delta
+        local over = 0
+        if not quick and mag > math.rad(1.5) then
+            over = sign * math.rad(0.12 + math.random() * 0.45) * P.over * math.clamp(mag / 0.35, 0.3, 1.6)
+        end
+
+        local segs = { { from = fromA, to = goal + over, dur = main } }
+        local cur = goal + over
+
+        if not quick and over ~= 0 then
+            local resid = over
+            for i = 1, P.fixes do
+                if math.abs(resid) < math.rad(0.02) then
+                    break
+                end
+                local nextResid = (i == P.fixes) and 0 or (-resid * (0.25 + math.random() * 0.25))
+                segs[#segs + 1] = { from = cur, to = goal + nextResid, dur = vary(0.14 + math.random() * 0.12, 0.2) }
+                cur = goal + nextResid
+                resid = nextResid
+            end
+        end
+        if math.abs(cur - goal) > 1e-6 then
+            segs[#segs + 1] = { from = cur, to = goal, dur = vary(0.12, 0.2) }
+        end
+        return segs
+    end
+
     -- Inicia o deslize da mira até a direção alvo (retorna imediatamente)
-    function Actions.glide(dir)
+    function Actions.glide(dir, quick)
         local input = Live.Input
         if not input then
             return false
@@ -952,30 +1071,32 @@ local function main()
             return true
         end
         current = current.Unit
-        local angle = math.acos(math.clamp(current:Dot(target), -1, 1))
-        if angle < 1e-3 then
+        local fromA = math.atan2(current.Y, current.X)
+        local toA = math.atan2(target.Y, target.X)
+        if math.abs(angleDiff(fromA, toA)) < 1e-3 then
             input.Direction = target
             lockAim(input)
             return true
         end
         anim = {
-            base = math.atan2(current.Y, current.X),
-            turn = (current.X * target.Y - current.Y * target.X) >= 0 and 1 or -1,
-            total = angle,
-            start = os.clock(),
-            duration = math.clamp((0.45 + angle * 0.8) / math.max(Config.AimSpeed, 0.2), 0.35, 3),
+            segs = planGlide(fromA, toA, quick),
+            idx = 1,
+            segStart = os.clock(),
+            tremor = math.rad(0.1) * profile().tremor,
+            p1 = math.random() * 6.28,
+            p2 = math.random() * 6.28,
         }
         lockAim(input)
         return true
     end
 
     -- Desliza a mira e espera chegar (usar dentro de task.spawn)
-    function Actions.glideAndWait(dir)
-        if not Actions.glide(dir) then
+    function Actions.glideAndWait(dir, quick)
+        if not Actions.glide(dir, quick) then
             return false
         end
         local started = os.clock()
-        while alive and anim and os.clock() - started < 4 do
+        while alive and anim and os.clock() - started < 6 do
             task.wait()
         end
         return true
@@ -1038,9 +1159,25 @@ local function main()
         return "Bola " .. shot.Ball.Number
     end
 
-    -- Tacada completa em ritmo natural:
-    -- 1) desliza a mira  2) assenta e segura o alinhamento  3) carrega a força aos poucos  4) taca
+    local function writePower(power, dir)
+        local live = Live.Input
+        if not live then
+            return
+        end
+        live.Power = power
+        live.Direction = dir
+        lockAim(live)
+        if HudRenderer and HudRenderer.SetPower and live.Hud then
+            pcall(HudRenderer.SetPower, live.Hud, power)
+        end
+    end
+
+    -- Tacada completa com cara de jogador:
+    -- 1) olha outra bola  2) desliza, passa um pouco e corrige  3) assenta com a mão tremendo menos
+    -- 4) carrega a força (com uma pausinha às vezes)  5) respira e taca
     function Actions.humanShot(shot, allowBallInHand)
+        local P = profile()
+
         local function stillAiming()
             local live = Live.Input
             if not (alive and live) then
@@ -1053,40 +1190,105 @@ local function main()
             return allowBallInHand == true and state == "BallInHand"
         end
 
-        Actions.glideAndWait(shot.Dir)
-        if not stillAiming() then
-            return false, "A mira foi interrompida"
+        local function aborted()
+            return not stillAiming() or not isMyTurn()
         end
 
-        -- assenta: mantém a mira firme no alvo antes de começar a força
-        local holdUntil = os.clock() + math.max(Config.AimHold, 0)
-        while alive and os.clock() < holdUntil do
-            if not stillAiming() or not isMyTurn() then
-                return false, "A mira foi interrompida"
+        local INTERRUPTED = "A mira foi interrompida"
+
+        -- 0) passa a mira por outra bola antes de decidir (como quem avalia a mesa)
+        if Config.Wander and Config.HumanProfile ~= "Rápido" and math.random() < 0.65 then
+            local live = Live.Input
+            local sim = live and live.Simulation
+            local cue = sim and getCue(sim)
+            local current = live and live.Direction
+            if cue and current and current.Magnitude > 1e-4 then
+                local pool = {}
+                for _, ball in ipairs(getTargets(sim)) do
+                    if ball ~= shot.Ball then
+                        local d = ball.Position - cue.Position
+                        if d.Magnitude > 2 then
+                            pool[#pool + 1] = d.Unit
+                        end
+                    end
+                end
+                if #pool > 0 then
+                    local alt = pool[math.random(#pool)]
+                    local offset = math.deg(math.acos(math.clamp(current.Unit:Dot(alt), -1, 1)))
+                    if offset > 4 then
+                        Actions.glideAndWait(alt, true)
+                        if aborted() then
+                            return false, INTERRUPTED
+                        end
+                        task.wait(vary(0.25 + math.random() * 0.3))
+                        if aborted() then
+                            return false, INTERRUPTED
+                        end
+                    end
+                end
+            end
+        end
+
+        -- 1) desliza até o alvo (com ultrapassagem e correções)
+        Actions.glideAndWait(shot.Dir)
+        if aborted() then
+            return false, INTERRUPTED
+        end
+
+        -- 2) assenta: segura a mira com tremor que vai diminuindo
+        local hold = math.max(vary(Config.AimHold * P.hold), P.minHold)
+        local holdStart = os.clock()
+        local theta0 = math.atan2(shot.Dir.Y, shot.Dir.X)
+        local ph1, ph2 = math.random() * 6.28, math.random() * 6.28
+        while alive do
+            local elapsed = os.clock() - holdStart
+            if elapsed >= hold then
+                break
+            end
+            if aborted() then
+                return false, INTERRUPTED
             end
             local live = Live.Input
-            live.Direction = shot.Dir
+            local k = 1 - elapsed / hold
+            local now = os.clock()
+            local wobble = P.tremor * 0.0009 * k * (math.sin(now * 13.7 + ph1) * 0.6 + math.sin(now * 23.1 + ph2) * 0.4)
+            local theta = theta0 + wobble
+            live.Direction = Vector2.new(math.cos(theta), math.sin(theta))
             lockAim(live)
             task.wait()
         end
+        if Live.Input then
+            Live.Input.Direction = shot.Dir
+            lockAim(Live.Input)
+        end
 
-        -- carrega a força gradualmente (a barra do HUD acompanha)
-        local charge = Config.ChargeTime
+        -- 3) carrega a força aos poucos (barra do HUD acompanha)
+        local charge = vary(Config.ChargeTime * P.charge) * (0.55 + 0.6 * shot.Power)
         if charge > 0.05 then
             local started = os.clock()
+            local paused = 0
+            local pauseAt = (math.random() < 0.45) and (0.4 + math.random() * 0.35) or nil
             while alive do
-                if not stillAiming() or not isMyTurn() then
-                    return false, "A mira foi interrompida"
+                if aborted() then
+                    return false, INTERRUPTED
                 end
-                local live = Live.Input
-                local t = math.clamp((os.clock() - started) / charge, 0, 1)
-                local power = shot.Power * (1 - (1 - t) ^ 2)
-                live.Power = power
-                live.Direction = shot.Dir
-                lockAim(live)
-                if HudRenderer and HudRenderer.SetPower and live.Hud then
-                    pcall(HudRenderer.SetPower, live.Hud, power)
+                local t = math.clamp((os.clock() - started - paused) / charge, 0, 1)
+                if pauseAt and t >= pauseAt then
+                    local len = 0.08 + math.random() * 0.14
+                    local untilT = os.clock() + len
+                    local held = shot.Power * (1 - (1 - t) ^ 2)
+                    while alive and os.clock() < untilT do
+                        if aborted() then
+                            return false, INTERRUPTED
+                        end
+                        writePower(held, shot.Dir)
+                        task.wait()
+                    end
+                    paused += len
+                    pauseAt = nil
+                    t = math.clamp((os.clock() - started - paused) / charge, 0, 1)
                 end
+                writePower(shot.Power * (1 - (1 - t) ^ 2), shot.Dir)
                 if t >= 1 then
                     break
                 end
@@ -1094,8 +1296,18 @@ local function main()
             end
         end
 
-        if not stillAiming() then
-            return false, "A mira foi interrompida"
+        -- 4) respira no ponto final antes de tacar
+        local settleUntil = os.clock() + vary(0.10 + math.random() * 0.14, 0.2)
+        while alive and os.clock() < settleUntil do
+            if aborted() then
+                return false, INTERRUPTED
+            end
+            writePower(shot.Power, shot.Dir)
+            task.wait()
+        end
+
+        if aborted() then
+            return false, INTERRUPTED
         end
         local ok, reason = Actions.fire(shot.Dir, shot.Power)
         Actions.releaseAim()
@@ -1272,14 +1484,13 @@ local function main()
             pcall(HudRenderer.SetSpin, input.Hud, SPIN_VECTORS[preset] or Vector2.zero)
         end
     end
-
     ----------------------------------------------------------------------
     -- Overlay de guias
     ----------------------------------------------------------------------
     local Overlay = {
-        lines = {}, circles = {},
-        usedLines = 0, usedCircles = 0,
-        prevLines = 0, prevCircles = 0,
+        lines = {}, circles = {}, tags = {},
+        usedLines = 0, usedCircles = 0, usedTags = 0,
+        prevLines = 0, prevCircles = 0, prevTags = 0,
     }
 
     do
@@ -1292,7 +1503,7 @@ local function main()
         overlayGui.Parent = playerGui
         Overlay.Gui = overlayGui
 
-        for _ = 1, 140 do
+        for _ = 1, 320 do
             local line = Instance.new("Frame")
             line.AnchorPoint = Vector2.new(0.5, 0.5)
             line.BorderSizePixel = 0
@@ -1303,7 +1514,7 @@ local function main()
             Overlay.lines[#Overlay.lines + 1] = line
         end
 
-        for _ = 1, 100 do
+        for _ = 1, 150 do
             local holder = Instance.new("Frame")
             holder.AnchorPoint = Vector2.new(0.5, 0.5)
             holder.BackgroundTransparency = 1
@@ -1330,6 +1541,37 @@ local function main()
             Overlay.circles[#Overlay.circles + 1] = { holder = holder, stroke = ringStroke, fill = ring }
         end
 
+        for _ = 1, 24 do
+            local label = Instance.new("TextLabel")
+            label.AnchorPoint = Vector2.new(0.5, 1)
+            label.Size = UDim2.fromOffset(0, 16)
+            label.AutomaticSize = Enum.AutomaticSize.X
+            label.BackgroundColor3 = Theme.Card
+            label.BackgroundTransparency = 0.15
+            label.BorderSizePixel = 0
+            label.Font = Enum.Font.GothamBold
+            label.TextSize = 11
+            label.TextColor3 = Theme.Text
+            label.Text = ""
+            label.Visible = false
+            label.ZIndex = 20
+            label.Parent = overlayGui
+            local pad = Instance.new("UIPadding")
+            pad.PaddingLeft = UDim.new(0, 6)
+            pad.PaddingRight = UDim.new(0, 6)
+            pad.Parent = label
+            local corner = Instance.new("UICorner")
+            corner.CornerRadius = UDim.new(0, 5)
+            corner.Parent = label
+            local stroke = Instance.new("UIStroke")
+            stroke.Thickness = 1
+            stroke.Transparency = 0.35
+            stroke.Color = Theme.Text
+            stroke.Parent = label
+            Overlay.tags[#Overlay.tags + 1] = { label = label, stroke = stroke }
+        end
+
+        -- etiqueta da força sugerida
         local tag = Instance.new("TextLabel")
         tag.Name = "EtiquetaForca"
         tag.AnchorPoint = Vector2.new(0.5, 1)
@@ -1354,6 +1596,88 @@ local function main()
         tagStroke.Parent = tag
         Overlay.PowerTag = tag
         Overlay.PowerTagStroke = tagStroke
+
+        -- cartão da IA (HUD no topo)
+        local card = Instance.new("Frame")
+        card.Name = "CartaoIA"
+        card.AnchorPoint = Vector2.new(0.5, 0)
+        card.Position = UDim2.new(0.5, 0, 0, 58)
+        card.Size = UDim2.fromOffset(290, 56)
+        card.BackgroundColor3 = Theme.Card
+        card.BackgroundTransparency = 0.08
+        card.BorderSizePixel = 0
+        card.ClipsDescendants = true
+        card.Visible = false
+        card.ZIndex = 40
+        card.Parent = overlayGui
+        local cardCorner = Instance.new("UICorner")
+        cardCorner.CornerRadius = UDim.new(0, 12)
+        cardCorner.Parent = card
+        local cardStroke = Instance.new("UIStroke")
+        cardStroke.Color = Theme.AI
+        cardStroke.Thickness = 1.2
+        cardStroke.Transparency = 0.35
+        cardStroke.Parent = card
+
+        local function cardText(y, h, size, font, color, text)
+            local label = Instance.new("TextLabel")
+            label.BackgroundTransparency = 1
+            label.Position = UDim2.fromOffset(14, y)
+            label.Size = UDim2.new(1, -28, 0, h)
+            label.Font = font
+            label.TextSize = size
+            label.TextColor3 = color
+            label.TextXAlignment = Enum.TextXAlignment.Left
+            label.Text = text
+            label.ZIndex = 42
+            label.Parent = card
+            return label
+        end
+        local badge = cardText(6, 12, 10, Enum.Font.GothamBold, Theme.AI, "AGN  •  ASSISTENTE IA")
+        local title = cardText(18, 18, 15, Enum.Font.GothamBold, Theme.Text, "")
+        local sub = cardText(36, 14, 11, Enum.Font.Gotham, Theme.Muted, "")
+
+        local bar = Instance.new("Frame")
+        bar.AnchorPoint = Vector2.new(0.5, 0.5)
+        bar.Size = UDim2.new(0, 46, 2.2, 0)
+        bar.Position = UDim2.new(-0.2, 0, 0.5, 0)
+        bar.Rotation = 18
+        bar.BackgroundColor3 = Theme.White
+        bar.BorderSizePixel = 0
+        bar.ZIndex = 43
+        bar.Parent = card
+        local barGradient = Instance.new("UIGradient")
+        barGradient.Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 1),
+            NumberSequenceKeypoint.new(0.5, 0.86),
+            NumberSequenceKeypoint.new(1, 1),
+        })
+        barGradient.Parent = bar
+        task.spawn(function()
+            task.wait(0.8)
+            while alive do
+                bar.Position = UDim2.new(-0.2, 0, 0.5, 0)
+                TweenService:Create(bar, TweenInfo.new(1.7, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut),
+                    { Position = UDim2.new(1.2, 0, 0.5, 0) }):Play()
+                task.wait(1.7 + 3.2)
+            end
+        end)
+        Overlay.Card = { frame = card, title = title, sub = sub, stroke = cardStroke, badge = badge, lastTitle = "", lastSub = "" }
+
+        -- dedo guia
+        local finger = Instance.new("TextLabel")
+        finger.Name = "DedoGuia"
+        finger.AnchorPoint = Vector2.new(0.42, 0.03)
+        finger.Size = UDim2.fromOffset(48, 48)
+        finger.BackgroundTransparency = 1
+        finger.Font = Enum.Font.GothamBold
+        finger.TextSize = 40
+        finger.Text = "👆"
+        finger.TextColor3 = Theme.White
+        finger.Visible = false
+        finger.ZIndex = 45
+        finger.Parent = overlayGui
+        Overlay.Finger = finger
     end
 
     local function opacity(base)
@@ -1384,7 +1708,7 @@ local function main()
         local line = Overlay.lines[index]
         line.Visible = true
         line.Position = UDim2.fromOffset((from.X + to.X) * 0.5, (from.Y + to.Y) * 0.5)
-        line.Size = UDim2.fromOffset(length, thick(thickness))
+        line.Size = UDim2.fromOffset(length + 0.6, thick(thickness))
         line.Rotation = math.deg(math.atan2(delta.Y, delta.X))
         line.BackgroundColor3 = color or Theme.White
         line.BackgroundTransparency = opacity(transparency or 0.15)
@@ -1412,9 +1736,28 @@ local function main()
         entry.fill.BackgroundTransparency = opacity(fillTransparency or 1)
     end
 
+    local function drawTag(center, text, color)
+        if not center then
+            return
+        end
+        local index = Overlay.usedTags
+        if index >= #Overlay.tags then
+            return
+        end
+        index += 1
+        Overlay.usedTags = index
+        local entry = Overlay.tags[index]
+        entry.label.Visible = true
+        entry.label.Position = UDim2.fromOffset(center.X, center.Y)
+        entry.label.Text = text
+        entry.label.TextColor3 = color or Theme.Text
+        entry.stroke.Color = color or Theme.Text
+    end
+
     local function beginDraw()
         Overlay.usedLines = 0
         Overlay.usedCircles = 0
+        Overlay.usedTags = 0
     end
 
     local function endDraw()
@@ -1424,8 +1767,12 @@ local function main()
         for i = Overlay.usedCircles + 1, Overlay.prevCircles do
             Overlay.circles[i].holder.Visible = false
         end
+        for i = Overlay.usedTags + 1, Overlay.prevTags do
+            Overlay.tags[i].label.Visible = false
+        end
         Overlay.prevLines = Overlay.usedLines
         Overlay.prevCircles = Overlay.usedCircles
+        Overlay.prevTags = Overlay.usedTags
     end
 
     local function extendPath(origin, dir, maxDistance)
@@ -1435,8 +1782,9 @@ local function main()
         local position, direction = origin, dir
         local travelled = 0
         local endPocket
+        local legs = math.clamp(math.floor(Config.LineBounces), 0, 10) + 1
 
-        for _ = 1, 6 do
+        for _ = 1, legs do
             local remaining = maxDistance - travelled
             if remaining <= 1 then
                 break
@@ -1475,6 +1823,7 @@ local function main()
         return points, endPocket
     end
 
+    -- Traço em dois tons (perto/longe) — estilo "Sólida"
     local function drawSplitPath(points, splitDistance, color, thickness, nearTransparency, farTransparency)
         local travelled = 0
         for i = 1, #points - 1 do
@@ -1509,6 +1858,78 @@ local function main()
                 travelled = endDist
             end
         end
+    end
+
+    -- Percorre o trajeto em pedaços de tamanho fixo
+    local function walkPath(points, step, handler)
+        local travelled = 0
+        for i = 1, #points - 1 do
+            local a, b = points[i], points[i + 1]
+            local length = (b - a).Magnitude
+            if length > 0.05 then
+                local dir = (b - a) / length
+                local pos = 0
+                while pos < length - 1e-3 do
+                    local nextPos = math.min(pos + step, length)
+                    handler(a + dir * pos, a + dir * nextPos, travelled + pos, travelled + nextPos)
+                    pos = nextPos
+                end
+                travelled += length
+            end
+        end
+    end
+
+    -- Traço com estilo escolhido (Gradiente desvanece com a distância, Tracejada, Sólida)
+    local function drawPath(points, splitDistance, color, thickness, nearTransparency, farTransparency, glow)
+        local style = Config.LineStyle
+        if style == "Sólida" and not glow then
+            drawSplitPath(points, splitDistance, color, thickness, nearTransparency, farTransparency)
+            return
+        end
+        local total = 0
+        for i = 1, #points - 1 do
+            total += (points[i + 1] - points[i]).Magnitude
+        end
+        if total < 0.1 then
+            return
+        end
+        local step
+        if style == "Tracejada" then
+            step = 2.4
+        elseif style == "Gradiente" then
+            step = math.max(total / 18, 4)
+        else
+            step = math.max(total / 10, 6)
+        end
+        local count = 0
+        local farStart = math.clamp(nearTransparency + 0.1, 0, 1)
+        walkPath(points, step, function(a, b, d0, d1)
+            count += 1
+            if style == "Tracejada" and count % 2 == 0 then
+                return
+            end
+            local mid = (d0 + d1) * 0.5
+            local transparency
+            if splitDistance and mid <= splitDistance then
+                transparency = nearTransparency
+            else
+                local base = splitDistance or 0
+                local f = math.clamp((mid - base) / math.max(total - base, 1), 0, 1)
+                if style == "Gradiente" then
+                    transparency = farStart + (0.95 - farStart) * f
+                else
+                    transparency = farTransparency
+                end
+            end
+            local sa, va = tableToScreen(a)
+            local sb, vb = tableToScreen(b)
+            if sa and sb and (va or vb) then
+                if glow and mid <= (splitDistance or total) then
+                    drawLine(sa, sb, color, thickness * 2.8, 0.9)
+                end
+                drawLine(sa, sb, color, thickness, transparency)
+            end
+        end)
     end
 
     local function drawGhostChain(points, color, radius, spacing, maxDots)
@@ -1625,25 +2046,230 @@ local function main()
         return list
     end
 
-    local function renderGuides()
-        beginDraw()
+    ----------------------------------------------------------------------
+    -- Assistente IA: resumo da jogada, bolhas das caçapas e dedo guia
+    ----------------------------------------------------------------------
+    local function difficultyOf(shot)
+        if shot.Kind == "safety" then
+            return "Defesa", Theme.Warn
+        elseif shot.Kind == "break" then
+            return "Abertura", Theme.Gold
+        end
+        local cut = shot.CosCut or 0
+        local text, color
+        if cut >= 0.9 then
+            text, color = "Fácil", Theme.Good
+        elseif cut >= 0.65 then
+            text, color = "Média", Theme.Warn
+        else
+            text, color = "Difícil", Theme.Bad
+        end
+        if shot.Scratch then
+            return text .. " • risco de falta", Theme.Bad
+        end
+        return text, color
+    end
+
+    local function shotSummary(shot)
+        local power = (POWER_LABELS[shot.PowerKey] or "MÁX.") .. " " .. math.floor((shot.Power or 1) * 100) .. "%"
+        local difficulty, color = difficultyOf(shot)
+        return shotName(shot), power, difficulty, color
+    end
+
+    local function pocketBubbleRadius(pocket)
+        if Config.AI and Config.AIMagnet then
+            return Config.MagnetRadius
+        end
+        return pocket.Radius
+    end
+
+    local function drawPocketBubbles()
+        if not Config.PocketMarkers then
+            return
+        end
+        local pulse = 0.5 + 0.5 * math.sin(os.clock() * 3)
+        local magnetOn = Config.AI and Config.AIMagnet
+        for _, pocket in ipairs(pockets) do
+            local screen, visible = tableToScreen(pocket.VisualCentre)
+            if screen and visible then
+                local core = math.max(inchesToScreen(pocket.Radius), 4)
+                local bubble = math.max(inchesToScreen(pocketBubbleRadius(pocket)), 5)
+                if Magnet.pocket == pocket then
+                    drawCircle(screen, bubble * (1 + 0.05 * pulse), Theme.Good, 2.4, 0.8, 0.05)
+                    drawCircle(screen, core, Theme.Good, 2, 1.0, 0.1)
+                    drawTag(screen - Vector2.new(0, bubble + 4), "CENTRALIZADO", Theme.Good)
+                elseif magnetOn then
+                    drawCircle(screen, bubble, Theme.AI, 1.6, 0.94, 0.5 - 0.12 * pulse)
+                    drawCircle(screen, core, Theme.Warn, 1.6, 1.0, 0.35)
+                else
+                    drawCircle(screen, math.max(core, 5), Theme.Warn, 2, 1.0, 0.2)
+                end
+            end
+        end
+    end
+
+    local function fingerStep(best, cue, ballRadius)
+        local label = Overlay.Finger
+        if not Finger.start then
+            label.Visible = false
+            return
+        end
+        local now = os.clock()
+        if not (best and best.Ghost and cue) then
+            -- espera a solução ficar pronta (até 8 s)
+            if now - Finger.armedAt > 8 then
+                Finger.start = nil
+            else
+                Finger.start = now
+            end
+            label.Visible = false
+            return
+        end
+        local t = now - Finger.start
+        if t > Finger.total then
+            Finger.start = nil
+            label.Visible = false
+            return
+        end
+
+        local ghostPos = best.Ghost
+        local pocketPos = best.Pocket and best.Pocket.MouthCentre or nil
+        local pos, alpha
+        if t < 0.4 then
+            pos, alpha = cue.Position, t / 0.4
+        elseif t < 1.3 then
+            pos, alpha = cue.Position:Lerp(ghostPos, ease((t - 0.4) / 0.9)), 1
+        elseif t < 1.9 or not pocketPos then
+            pos, alpha = ghostPos, 1
+        elseif t < 2.7 then
+            pos, alpha = ghostPos:Lerp(pocketPos, ease((t - 1.9) / 0.8)), 1
+        else
+            pos, alpha = pocketPos, 1
+        end
+        if t > 3.2 then
+            alpha = math.clamp(1 - (t - 3.2) / 0.5, 0, 1)
+        end
+
+        -- toques (ondas no ponto de toque)
+        local taps = { { 1.3, ghostPos }, { 1.62, ghostPos } }
+        if pocketPos then
+            taps[#taps + 1] = { 2.7, pocketPos }
+        end
+        local dip = 0
+        for _, tap in ipairs(taps) do
+            local age = t - tap[1]
+            if age >= 0 and age < 0.6 then
+                local screen, visible = tableToScreen(tap[2])
+                if screen and visible then
+                    drawCircle(screen, ballRadius * (0.6 + age * 4.2), Theme.AI, 2.2, 1.0, 0.2 + 0.8 * (age / 0.6))
+                end
+                if age < 0.16 then
+                    dip = math.max(dip, 9 * math.sin(math.pi * age / 0.16))
+                end
+            end
+        end
+
+        local screen, visible = tableToScreen(pos)
+        if screen and visible then
+            label.Position = UDim2.fromOffset(screen.X, screen.Y + dip)
+            label.TextTransparency = 1 - alpha
+            label.Visible = true
+            drawCircle(screen, ballRadius * 0.45, Theme.AI, 1.6, 0.7, 0.3)
+        else
+            label.Visible = false
+        end
+    end
+
+    -- Camada da IA: dica da melhor jogada, cartão e dedo
+    local function drawAssistLayer()
+        local card = Overlay.Card
+        local input = Live.Input
+        local sim = input and input.Simulation
+        local cue = sim and getCue(sim)
+        local state = input and input.State
+        local aiming = isMyTurn() and cue and isActive(cue) and sim.Settled
+            and (state == "Aiming" or state == "Charging")
+        local best = (aiming and Config.AI and Solver.fresh(frameKey)) and Solver.best or nil
+        local ballRadius = math.max(inchesToScreen(Constants.BallRadius), 3)
+
+        if best and Config.AIHint and best.Ghost and best.Dir then
+            local pulse = 0.5 + 0.5 * math.sin(os.clock() * 3.2)
+            local ghostScreen, ghostVisible = tableToScreen(best.Ghost)
+            if ghostScreen and ghostVisible then
+                drawCircle(ghostScreen, ballRadius * (1.05 + 0.1 * pulse), Theme.AI, 2, 1.0, 0.2)
+            end
+            if best.Ball then
+                local ballScreen, ballVisible = tableToScreen(best.Ball.Position)
+                if ballScreen and ballVisible then
+                    drawCircle(ballScreen, ballRadius * 1.6, Theme.AI, 2, 1.0, 0.3 + 0.2 * pulse)
+                    if Config.ShowBallTags then
+                        drawTag(ballScreen - Vector2.new(0, ballRadius * 1.9), "★ BOLA " .. best.Ball.Number, Theme.AI)
+                    end
+                end
+                if best.Pocket then
+                    drawGhostChain({ best.Ball.Position, best.Pocket.MouthCentre }, Theme.AI, ballRadius * 0.4, 5, 16)
+                    local pocketScreen, pocketVisible = tableToScreen(best.Pocket.VisualCentre)
+                    if pocketScreen and pocketVisible then
+                        local bubble = math.max(inchesToScreen(pocketBubbleRadius(best.Pocket)), 6)
+                        drawCircle(pocketScreen, bubble, Theme.AI, 2.2, 0.88, 0.12 + 0.2 * pulse)
+                    end
+                end
+            end
+            -- onde mirar: aparece só enquanto a mira atual está longe da jogada
+            local direction = input.Direction
+            if direction and direction.Magnitude > 1e-4 then
+                local offset = math.deg(math.acos(math.clamp(direction.Unit:Dot(best.Dir), -1, 1)))
+                if offset > 1.2 then
+                    local cueScreen = tableToScreen(cue.Position)
+                    if cueScreen and ghostScreen then
+                        drawLine(cueScreen, ghostScreen, Theme.AI, 1.4, 0.55 + 0.15 * pulse)
+                    end
+                end
+            end
+            if Config.AIShowRest and best.SimResult and best.SimResult.CueRest then
+                local rest, restVisible = tableToScreen(best.SimResult.CueRest)
+                if rest and restVisible then
+                    drawCircle(rest, ballRadius, Theme.White, 1.6, 0.9, 0.35)
+                    drawTag(rest - Vector2.new(0, ballRadius + 3), "BRANCA PARA AQUI", Theme.White)
+                end
+            end
+        end
+
+        -- cartão no topo
+        if best and Config.AICard then
+            local name, power, difficulty, color = shotSummary(best)
+            local titleText = name .. "  •  " .. power
+            if card.lastTitle ~= titleText then
+                card.lastTitle = titleText
+                card.title.Text = titleText
+            end
+            if card.lastSub ~= difficulty then
+                card.lastSub = difficulty
+                card.sub.Text = difficulty
+                card.sub.TextColor3 = color
+                card.stroke.Color = color
+            end
+            card.frame.Visible = true
+        else
+            card.frame.Visible = false
+        end
+
+        fingerStep(best, cue, ballRadius)
+    end
+
+    ----------------------------------------------------------------------
+    -- Guias de mira
+    ----------------------------------------------------------------------
+    local function drawGuidesInner()
         local input = Live.Input
         local sim = input and input.Simulation
         local seat, match = mySeat()
         if not (match and match.Phase == "Playing" and sim) then
             Overlay.PowerTag.Visible = false
-            endDraw()
             return
         end
 
-        if Config.PocketMarkers then
-            for _, pocket in ipairs(pockets) do
-                local screen, visible = tableToScreen(pocket.VisualCentre)
-                if visible then
-                    drawCircle(screen, math.max(inchesToScreen(pocket.Radius), 5), Theme.Warn, 2, 1.0, 0.2)
-                end
-            end
-        end
+        drawPocketBubbles()
 
         -- Trajetória do oponente
         if Config.OppAim and seat and match.Turn ~= seat and sim.Settled then
@@ -1688,7 +2314,6 @@ local function main()
         if not Config.GodGuides or not (cue and isActive(cue) and sim.Settled)
             or (state ~= "Aiming" and state ~= "Charging") then
             Overlay.PowerTag.Visible = false
-            endDraw()
             return
         end
 
@@ -1699,6 +2324,19 @@ local function main()
                 local screen, visible = tableToScreen(ball.Position)
                 if visible then
                     drawCircle(screen, ballScreenRadius * 1.35, ball.Number == 8 and Theme.Warn or Theme.Good, 2, 1.0, 0.15)
+                end
+            end
+        end
+
+        -- números nas bolas que recebem linha (quando o filtro não é "Todas")
+        if Config.ShowBallTags and Config.LineFilter ~= "Todas" then
+            for n = 1, 15 do
+                local ball = sim.Balls[n]
+                if isActive(ball) and lineAllowed(n) then
+                    local screen, visible = tableToScreen(ball.Position)
+                    if screen and visible then
+                        drawTag(screen - Vector2.new(0, ballScreenRadius * 1.6), tostring(n), Theme.Accent)
+                    end
                 end
             end
         end
@@ -1718,7 +2356,6 @@ local function main()
         local direction = input.Direction
         if not direction or direction.Magnitude < 1e-4 then
             Overlay.PowerTag.Visible = false
-            endDraw()
             return
         end
         direction = direction.Unit
@@ -1728,7 +2365,6 @@ local function main()
         local prediction = predict("self", sim, direction, power, spin, frameKey or "")
         if not prediction then
             Overlay.PowerTag.Visible = false
-            endDraw()
             return
         end
 
@@ -1736,7 +2372,10 @@ local function main()
         local ghost = prediction.Ghost or cue.Position
         local ghostScreen = tableToScreen(ghost)
         if Config.ShowCueLine and cueScreen and ghostScreen then
-            drawLine(cueScreen, ghostScreen, Theme.Cue, 2, 0.15)
+            if Config.LineGlow then
+                drawLine(cueScreen, ghostScreen, Theme.Cue, 2 * Config.CueThickness * 2.8, 0.9)
+            end
+            drawLine(cueScreen, ghostScreen, Theme.Cue, 2 * Config.CueThickness, 0.15)
         end
 
         if prediction.Kind == "Ball" and prediction.Other then
@@ -1750,13 +2389,20 @@ local function main()
                 and prediction.ObjectDirection and prediction.ObjectDistance then
                 local length = Config.LongLines and Config.LineLength or prediction.ObjectDistance
                 local points, pocket = extendPath(object.Position, prediction.ObjectDirection, length)
+                local thickness = 2.5 * Config.TargetThickness
                 if Config.LongLines then
-                    drawSplitPath(points, prediction.ObjectDistance, color, 2.5, 0.1, 0.65)
+                    drawPath(points, prediction.ObjectDistance, color, thickness, 0.1, 0.65, Config.LineGlow)
                     if Config.ShowGhostDots then
                         drawGhostChain(points, color, ballScreenRadius * 0.55, 6, 20)
                     end
                 else
-                    drawSplitPath(points, prediction.ObjectDistance, color, 2.5, 0.12, 1)
+                    drawSplitPath(points, prediction.ObjectDistance, color, thickness, 0.12, 1)
+                end
+                if Config.ShowBallTags then
+                    local objectScreen, objectVisible = tableToScreen(object.Position)
+                    if objectScreen and objectVisible then
+                        drawTag(objectScreen - Vector2.new(0, ballScreenRadius * 1.7), tostring(prediction.Other), color)
+                    end
                 end
                 if pocket then
                     local screen, visible = tableToScreen(pocket.VisualCentre)
@@ -1770,13 +2416,14 @@ local function main()
                 if cueDir and cueDist and cueDist > 0.5 then
                     local length = Config.LongLines and Config.LineLength or cueDist
                     local points, pocket = extendPath(ghost, cueDir, length)
+                    local thickness = 2 * Config.DeflectThickness
                     if Config.LongLines then
-                        drawSplitPath(points, cueDist, Theme.Deflect, 2, 0.15, 0.7)
+                        drawPath(points, cueDist, Theme.Deflect, thickness, 0.15, 0.7, false)
                         if Config.ShowGhostDots then
                             drawGhostChain(points, Theme.Deflect, ballScreenRadius * 0.5, 6, 20)
                         end
                     else
-                        drawSplitPath(points, cueDist, Theme.Deflect, 2, 0.2, 1)
+                        drawSplitPath(points, cueDist, Theme.Deflect, thickness, 0.2, 1)
                     end
                     if pocket then
                         local screen, visible = tableToScreen(pocket.VisualCentre)
@@ -1814,7 +2461,18 @@ local function main()
         else
             tag.Visible = false
         end
+    end
 
+    local function renderGuides()
+        beginDraw()
+        local ok, err = pcall(drawGuidesInner)
+        if not ok then
+            Solver.lastError = tostring(err)
+        end
+        local ok2, err2 = pcall(drawAssistLayer)
+        if not ok2 then
+            Solver.lastError = tostring(err2)
+        end
         endDraw()
     end
 
@@ -1823,26 +2481,28 @@ local function main()
     ----------------------------------------------------------------------
     local function hex(value) return Color3.fromHex(value) end
 
+    local WIN_W, WIN_H = 600, 440
+
     local themeName = "Dark"
     if pcall(function()
         WindUI:AddTheme({
             Name = "Obsidian",
-            Background = hex("#050608"),
-            Accent = hex("#0a0c11"),
-            Dialog = hex("#0c0e14"),
-            Outline = hex("#1b2030"),
+            Background = hex("#030407"),
+            Accent = hex("#080a10"),
+            Dialog = hex("#090b11"),
+            Outline = hex("#171c2b"),
             Text = hex("#e9ecf5"),
-            Placeholder = hex("#646c88"),
-            Button = hex("#171c2a"),
-            Icon = hex("#8d96b3"),
-            Toggle = hex("#6d8bff"),
-            Slider = hex("#6d8bff"),
-            Checkbox = hex("#6d8bff"),
-            Primary = hex("#6d8bff"),
+            Placeholder = hex("#5b6380"),
+            Button = hex("#131828"),
+            Icon = hex("#8a93b2"),
+            Toggle = hex("#7aa2ff"),
+            Slider = hex("#7aa2ff"),
+            Checkbox = hex("#7aa2ff"),
+            Primary = hex("#7aa2ff"),
             PanelBackground = hex("#ffffff"),
-            PanelBackgroundTransparency = 0.975,
+            PanelBackgroundTransparency = 0.978,
             LabelBackground = hex("#ffffff"),
-            LabelBackgroundTransparency = 0.96,
+            LabelBackgroundTransparency = 0.965,
         })
     end) then
         themeName = "Obsidian"
@@ -1851,13 +2511,13 @@ local function main()
     local Window = WindUI:CreateWindow({
         Title = "AGN MENU",
         Icon = "crosshair",
-        Author = "Assistente de Sinuca  •  v8.1",
+        Author = "Assistente de Sinuca  •  v9.0",
         Folder = "AGN_Sinuca",
-        Size = UDim2.fromOffset(580, 430),
+        Size = UDim2.fromOffset(WIN_W, WIN_H),
         Theme = themeName,
         Transparent = true,
         Resizable = true,
-        SideBarWidth = 170,
+        SideBarWidth = 175,
     })
     if not Window then
         systemNotify("AGN MENU", "A janela da WindUI não pôde ser criada.")
@@ -1871,7 +2531,7 @@ local function main()
             Icon = "crosshair",
             CornerRadius = UDim.new(0, 16),
             StrokeThickness = 2,
-            Color = ColorSequence.new(Color3.fromRGB(109, 139, 255), Color3.fromRGB(20, 24, 40)),
+            Color = ColorSequence.new(Color3.fromRGB(122, 162, 255), Color3.fromRGB(16, 20, 34)),
             Draggable = true,
             Enabled = true,
             OnlyMobile = false,
@@ -1899,7 +2559,7 @@ local function main()
                     for _, d in ipairs(screen:GetDescendants()) do
                         if d:IsA("Frame") then
                             local s = d.AbsoluteSize
-                            if s.X >= 300 and s.Y > 0 and math.abs(s.X / s.Y - 580 / 430) < 0.03
+                            if s.X >= 300 and s.Y > 0 and math.abs(s.X / s.Y - WIN_W / WIN_H) < 0.03
                                 and s.X * s.Y > bestArea then
                                 found, bestArea = d, s.X * s.Y
                             end
@@ -1923,28 +2583,57 @@ local function main()
         return object
     end
 
-    local function fxSweep(container, gen, color, peak, duration, gap, width, startDelay)
+    local function fxSweep(container, gen, opts)
+        local from = opts.reverse and 1.3 or -0.3
+        local to = opts.reverse and -0.3 or 1.3
         local bar = fxObject("Frame", {
             AnchorPoint = Vector2.new(0.5, 0.5),
-            Size = UDim2.new(0, width, 1.8, 0),
-            Position = UDim2.fromScale(-0.3, 0.5),
-            Rotation = 18,
+            Size = UDim2.new(0, opts.width, 1.8, 0),
+            Position = UDim2.fromScale(from, 0.5),
+            Rotation = opts.rotation or 18,
+            BackgroundColor3 = opts.color,
+            BorderSizePixel = 0,
+        }, container)
+        fxObject("UIGradient", {
+            Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 1),
+                NumberSequenceKeypoint.new(0.5, opts.peak),
+                NumberSequenceKeypoint.new(1, 1),
+            }),
+        }, bar)
+        task.spawn(function()
+            task.wait(opts.delay or 0)
+            while FX.gen == gen and alive do
+                bar.Position = UDim2.fromScale(from, 0.5)
+                TweenService:Create(bar, TweenInfo.new(opts.duration, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut),
+                    { Position = UDim2.fromScale(to, 0.5) }):Play()
+                task.wait(opts.duration + opts.gap)
+            end
+        end)
+    end
+
+    -- Faixa fina de brilho correndo na borda superior/inferior
+    local function fxGlint(container, gen, atTop, color, duration, gap, delay)
+        local bar = fxObject("Frame", {
+            AnchorPoint = Vector2.new(0.5, atTop and 0 or 1),
+            Size = UDim2.new(0.35, 0, 0, 2),
+            Position = UDim2.new(atTop and -0.2 or 1.2, 0, atTop and 0 or 1, 0),
             BackgroundColor3 = color,
             BorderSizePixel = 0,
         }, container)
         fxObject("UIGradient", {
             Transparency = NumberSequence.new({
                 NumberSequenceKeypoint.new(0, 1),
-                NumberSequenceKeypoint.new(0.5, peak),
+                NumberSequenceKeypoint.new(0.5, 0.15),
                 NumberSequenceKeypoint.new(1, 1),
             }),
         }, bar)
         task.spawn(function()
-            task.wait(startDelay or 0)
+            task.wait(delay or 0)
             while FX.gen == gen and alive do
-                bar.Position = UDim2.fromScale(-0.3, 0.5)
+                bar.Position = UDim2.new(atTop and -0.2 or 1.2, 0, atTop and 0 or 1, 0)
                 TweenService:Create(bar, TweenInfo.new(duration, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut),
-                    { Position = UDim2.fromScale(1.3, 0.5) }):Play()
+                    { Position = UDim2.new(atTop and 1.2 or -0.2, 0, atTop and 0 or 1, 0) }):Play()
                 task.wait(duration + gap)
             end
         end)
@@ -1963,6 +2652,11 @@ local function main()
         if not host then
             return
         end
+        local strength = math.clamp(Config.ShimmerStrength, 0.2, 2.5)
+        local function peak(base)
+            return math.clamp(1 - (1 - base) * strength, 0.55, 0.99)
+        end
+
         local container = Instance.new("Frame")
         container.Name = "AGN_Shimmer"
         container.BackgroundTransparency = 1
@@ -1978,8 +2672,36 @@ local function main()
         FX.cont = container
 
         local gen = FX.gen
-        fxSweep(container, gen, Color3.fromRGB(255, 255, 255), 0.92, 3.0, 4.0, 120, 0.5)
-        fxSweep(container, gen, hex("#7f9bff"), 0.94, 3.6, 6.0, 70, 3.0)
+
+        -- aurora lenta (luz ambiente que gira)
+        local aurora = fxObject("Frame", {
+            BackgroundColor3 = Color3.new(1, 1, 1),
+            BorderSizePixel = 0,
+            Size = UDim2.fromScale(1, 1),
+        }, container)
+        local auroraGradient = fxObject("UIGradient", {
+            Color = ColorSequence.new({
+                ColorSequenceKeypoint.new(0, hex("#7aa2ff")),
+                ColorSequenceKeypoint.new(0.5, hex("#0a0c12")),
+                ColorSequenceKeypoint.new(1, hex("#40dcff")),
+            }),
+            Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, peak(0.955)),
+                NumberSequenceKeypoint.new(0.5, 1),
+                NumberSequenceKeypoint.new(1, peak(0.965)),
+            }),
+        }, aurora)
+        TweenService:Create(auroraGradient, TweenInfo.new(16, Enum.EasingStyle.Linear, Enum.EasingDirection.InOut, -1),
+            { Rotation = 360 }):Play()
+
+        -- varreduras diagonais
+        fxSweep(container, gen, { color = Color3.fromRGB(255, 255, 255), peak = peak(0.92), duration = 3.0, gap = 4.0, width = 120, delay = 0.5 })
+        fxSweep(container, gen, { color = hex("#7f9bff"), peak = peak(0.94), duration = 3.6, gap = 6.0, width = 70, delay = 3.0 })
+        fxSweep(container, gen, { color = hex("#40dcff"), peak = peak(0.95), duration = 2.6, gap = 9.0, width = 40, delay = 6.0, reverse = true, rotation = -18 })
+
+        -- brilhos nas bordas
+        fxGlint(container, gen, true, Color3.new(1, 1, 1), 2.2, 4.5, 1.0)
+        fxGlint(container, gen, false, hex("#7aa2ff"), 2.6, 6.0, 4.0)
 
         -- borda com brilho que gira devagar
         local border = fxObject("Frame", {
@@ -1994,11 +2716,11 @@ local function main()
         }, border)
         local spin = fxObject("UIGradient", {
             Color = ColorSequence.new({
-                ColorSequenceKeypoint.new(0, hex("#10131c")),
-                ColorSequenceKeypoint.new(0.35, hex("#6d8bff")),
+                ColorSequenceKeypoint.new(0, hex("#0d1019")),
+                ColorSequenceKeypoint.new(0.35, hex("#7aa2ff")),
                 ColorSequenceKeypoint.new(0.5, hex("#e9ecf5")),
-                ColorSequenceKeypoint.new(0.65, hex("#6d8bff")),
-                ColorSequenceKeypoint.new(1, hex("#10131c")),
+                ColorSequenceKeypoint.new(0.65, hex("#40dcff")),
+                ColorSequenceKeypoint.new(1, hex("#0d1019")),
             }),
         }, line)
         TweenService:Create(spin, TweenInfo.new(9, Enum.EasingStyle.Linear, Enum.EasingDirection.InOut, -1),
@@ -2030,6 +2752,11 @@ local function main()
         return tab:Dropdown({ Title = title, Desc = desc, Values = values, Value = default, Callback = callback })
     end
     local function lineChanged() Config.LineVersion += 1 end
+
+    local function showFinger()
+        Finger.start = os.clock()
+        Finger.armedAt = os.clock()
+    end
 
     ---------------------------------------------------------------- Mira
     local tabAim = T("Mira", "crosshair")
@@ -2084,6 +2811,57 @@ local function main()
         end,
     })
 
+    ---------------------------------------------------------- Assistente IA
+    local tabAI = T("Assistente IA", "sparkles")
+    tabAI:Section({ Title = "Assistente" })
+    toggle(tabAI, "Assistente IA", "Liga todas as funções abaixo.", Config.AI, function(on)
+        Config.AI = on
+        if on then
+            Solver.request(true)
+        end
+    end)
+    toggle(tabAI, "Dica visual da melhor jogada", "Marca a bola, o ponto de mira e o caminho até a caçapa.", Config.AIHint,
+        function(on) Config.AIHint = on end)
+    toggle(tabAI, "Cartão da IA", "Painel no topo com a jogada, a força e a dificuldade.", Config.AICard,
+        function(on) Config.AICard = on end)
+    toggle(tabAI, "Mostrar onde a branca para", "Marca onde a branca deve ficar depois da tacada.", Config.AIShowRest,
+        function(on) Config.AIShowRest = on end)
+    toggle(tabAI, "Notificação da jogada", "Avisa a melhor jogada no começo da sua vez.", Config.AINotify,
+        function(on) Config.AINotify = on end)
+
+    tabAI:Section({ Title = "Dedo guia" })
+    toggle(tabAI, "Dedo automático", "Aparece uma vez por vez e toca o ponto de mira e a caçapa.", Config.AIFingerAuto,
+        function(on) Config.AIFingerAuto = on end)
+    tabAI:Button({
+        Title = "Mostrar dica agora",
+        Desc = "Toca na melhor bola (tecla H)",
+        Callback = function()
+            Solver.request(false)
+            showFinger()
+        end,
+    })
+
+    tabAI:Section({ Title = "Ímã de caçapa" })
+    toggle(tabAI, "Ímã de caçapa", "Quando a linha da bola toca a bolha de uma caçapa, a mira centraliza.", Config.AIMagnet,
+        function(on)
+            Config.AIMagnet = on
+            if not on then
+                Actions.releaseAim()
+            end
+        end)
+    slider(tabAI, "Tamanho da bolha", "Quanto maior, mais cedo o ímã pega (polegadas).", 2, 10,
+        Config.MagnetRadius, 0.5, function(v) Config.MagnetRadius = v end)
+    slider(tabAI, "Velocidade do ímã", "Menor = centraliza mais devagar.", 0.4, 2.5,
+        Config.MagnetSpeed, 0.1, function(v) Config.MagnetSpeed = v end)
+    toggle(tabAI, "Estabilizar mira", "Depois de centralizar, ignora pequenas tremidas da mão.", Config.Stabilize,
+        function(on) Config.Stabilize = on end)
+    slider(tabAI, "Tolerância da tremida", "Quanto precisa mexer para soltar a mira (pixels).", 2, 20,
+        Config.StabilizeTol, 1, function(v) Config.StabilizeTol = v end)
+    tabAI:Paragraph({
+        Title = "Como funciona",
+        Desc = "A IA calcula a melhor jogada e desenha só como dica, sem tirar o controle de você. Ao encostar a linha da bola alvo na bolha da caçapa, a mira desliza até o centro e fica firme; se você puxar a mira, ela solta.",
+    })
+
     -------------------------------------------------------------- Linhas
     local tabLines = T("Linhas", "ruler")
     tabLines:Section({ Title = "Quais linhas mostrar" })
@@ -2097,14 +2875,25 @@ local function main()
         function(on) Config.ShowGhostRing = on end)
     toggle(tabLines, "Bolinhas ao longo da linha", "Marcações ao longo do traçado longo.", Config.ShowGhostDots,
         function(on) Config.ShowGhostDots = on end)
+    toggle(tabLines, "Números nas bolas", "Etiqueta com o número da bola alvo e das bolas filtradas.", Config.ShowBallTags,
+        function(on) Config.ShowBallTags = on end)
+
+    tabLines:Section({ Title = "Linhas longas" })
     toggle(tabLines, "Linhas longas com rebote", "Prolonga o traçado mostrando as tabelas.", Config.LongLines,
         function(on) Config.LongLines = on end)
-    slider(tabLines, "Comprimento das linhas", "Até onde o traçado é desenhado (polegadas).", 60, 400,
-        Config.LineLength, 5, function(v) Config.LineLength = math.floor(v) end)
+    slider(tabLines, "Comprimento das linhas", "Até onde o traçado é desenhado (polegadas).", 60, 500,
+        Config.LineLength, 10, function(v) Config.LineLength = math.floor(v) end)
+    slider(tabLines, "Quantidade de rebotes", "Quantas tabelas o traçado mostra.", 0, 8,
+        Config.LineBounces, 1, function(v) Config.LineBounces = math.floor(v) end)
+    dropdown(tabLines, "Estilo da linha", "Gradiente desvanece com a distância.",
+        { "Gradiente", "Sólida", "Tracejada" }, Config.LineStyle, function(value) Config.LineStyle = value end)
+    toggle(tabLines, "Brilho nas linhas", "Halo suave atrás da linha da branca e da bola alvo.", Config.LineGlow,
+        function(on) Config.LineGlow = on end)
 
     tabLines:Section({ Title = "Quais bolas recebem linha" })
     dropdown(tabLines, "Filtro de bolas", "Aplica-se às linhas, desvio e rotas até a caçapa.",
-        { "Todas", "Minhas", "Inimigas", "Escolhidas" }, Config.LineFilter, function(value)
+        { "Todas", "Minhas", "Inimigas", "Lisas (1-7)", "Listradas (9-15)", "Só a bola 8", "Escolhidas" },
+        Config.LineFilter, function(value)
             Config.LineFilter = value
             lineChanged()
         end)
@@ -2135,9 +2924,15 @@ local function main()
     toggle(tabLines, "Rotas até a caçapa", "Linha de cada bola filtrada até a melhor caçapa livre.", Config.PocketRoutes,
         function(on) Config.PocketRoutes = on end)
 
-    tabLines:Section({ Title = "Aparência" })
-    slider(tabLines, "Espessura das linhas", "Multiplica a espessura de todos os traços.", 1, 6,
+    tabLines:Section({ Title = "Tamanho e cores" })
+    slider(tabLines, "Espessura geral", "Multiplica a espessura de todos os traços.", 1, 6,
         Config.LineThickness, 0.5, function(v) Config.LineThickness = v end)
+    slider(tabLines, "Espessura da linha da branca", "Ajuste fino só dessa linha.", 0.5, 3,
+        Config.CueThickness, 0.25, function(v) Config.CueThickness = v end)
+    slider(tabLines, "Espessura da linha da bola alvo", "Ajuste fino só dessa linha.", 0.5, 3,
+        Config.TargetThickness, 0.25, function(v) Config.TargetThickness = v end)
+    slider(tabLines, "Espessura do desvio da branca", "Ajuste fino só dessa linha.", 0.5, 3,
+        Config.DeflectThickness, 0.25, function(v) Config.DeflectThickness = v end)
     slider(tabLines, "Opacidade das guias", "Mais forte ou mais discreta.", 0.1, 1,
         Config.GuideOpacity, 0.05, function(v) Config.GuideOpacity = v end)
     tabLines:Colorpicker({ Title = "Cor da linha da branca", Default = Theme.Cue,
@@ -2148,24 +2943,36 @@ local function main()
         Callback = function(color) Theme.Bad = color end })
     tabLines:Colorpicker({ Title = "Cor do desvio da branca", Default = Theme.Deflect,
         Callback = function(color) Theme.Deflect = color end })
+    tabLines:Colorpicker({ Title = "Cor da dica da IA", Default = Theme.AI,
+        Callback = function(color) Theme.AI = color end })
 
     ------------------------------------------------------------ Automático
     local tabAuto = T("Automático", "bot")
     tabAuto:Section({ Title = "Jogo automático" })
-    toggle(tabAuto, "Jogar sozinho", "Na sua vez: escolhe a tacada, mira com calma, assenta e taca.", Config.AutoPlay,
+    toggle(tabAuto, "Jogar sozinho", "Na sua vez: escolhe a tacada, mira como jogador, assenta e taca.", Config.AutoPlay,
         function(on)
             Config.AutoPlay = on
             notify("Jogar sozinho", on and "Ativado" or "Desativado")
         end)
-    tabAuto:Section({ Title = "Ritmo da jogada" })
-    slider(tabAuto, "Tempo de reação", "Pausa antes de começar a mirar (s).", 0.3, 4,
+    toggle(tabAuto, "Anti-AFK", "Evita ser removido por inatividade enquanto joga sozinho.", Config.AntiAFK,
+        function(on) Config.AntiAFK = on end)
+
+    tabAuto:Section({ Title = "Jeito de jogar" })
+    dropdown(tabAuto, "Estilo de jogador", "Muda ultrapassagem, correções, tremor e pausas.",
+        { "Rápido", "Natural", "Cuidadoso" }, Config.HumanProfile, function(value) Config.HumanProfile = value end)
+    slider(tabAuto, "Aleatoriedade", "Varia os tempos a cada jogada para não ficar repetitivo.", 0, 0.6,
+        Config.Variance, 0.05, function(v) Config.Variance = v end)
+    toggle(tabAuto, "Olhar a mesa antes de mirar", "A mira passa por outra bola antes de ir ao alvo.", Config.Wander,
+        function(on) Config.Wander = on end)
+    slider(tabAuto, "Tempo de reação", "Pausa antes de começar a mirar (s).", 0.5, 6,
         Config.AutoDelay, 0.1, function(v) Config.AutoDelay = v end)
     slider(tabAuto, "Velocidade da mira", "Menor = desliza mais devagar.", 0.4, 2,
         Config.AimSpeed, 0.1, function(v) Config.AimSpeed = v end)
-    slider(tabAuto, "Pausa na mira", "Tempo com a mira parada no alvo antes da força (s).", 0, 4,
+    slider(tabAuto, "Pausa na mira", "Tempo com a mira parada no alvo antes da força (s).", 0.3, 4,
         Config.AimHold, 0.1, function(v) Config.AimHold = v end)
-    slider(tabAuto, "Tempo para carregar a força", "A barra de força sobe até o valor escolhido (s).", 0, 2,
+    slider(tabAuto, "Tempo para carregar a força", "A barra de força sobe até o valor escolhido (s).", 0.2, 2.5,
         Config.ChargeTime, 0.05, function(v) Config.ChargeTime = v end)
+
     tabAuto:Section({ Title = "Bola na mão" })
     toggle(tabAuto, "Posicionar automaticamente", "Leva a branca ao melhor ponto quando está na mão.",
         Config.AutoPlaceBIH, function(on) Config.AutoPlaceBIH = on end)
@@ -2182,13 +2989,13 @@ local function main()
     })
     tabAuto:Paragraph({
         Title = "Como decide",
-        Desc = "Testa as tacadas mais promissoras, simula a física de cada uma em três forças e usa a melhor. Se a bola 8 não for segura, joga uma defesa.",
+        Desc = "Testa as tacadas mais promissoras, simula a física de cada uma em três forças e usa a melhor. Se a bola 8 não for segura, joga uma defesa. Sem tacada boa, joga na bola mais próxima para não perder a vez.",
     })
 
     ---------------------------------------------------------------- Visual
     local tabVisual = T("Visual", "eye")
     tabVisual:Section({ Title = "Mesa" })
-    toggle(tabVisual, "Marcadores de caçapa", "Círculos amarelos nas bocas da mesa.", Config.PocketMarkers,
+    toggle(tabVisual, "Bolhas das caçapas", "Círculos nas bocas da mesa (a bolha cresce com o ímã).", Config.PocketMarkers,
         function(on) Config.PocketMarkers = on end)
     toggle(tabVisual, "Destacar minhas bolas", "Anel verde nas bolas que você pode acertar.", Config.Highlight,
         function(on) Config.Highlight = on end)
@@ -2199,9 +3006,14 @@ local function main()
         Config.Shimmer = on
         buildFX()
     end)
+    slider(tabVisual, "Intensidade do shimmer", "Mais forte ou mais sutil.", 0.3, 2.5,
+        Config.ShimmerStrength, 0.1, function(v)
+            Config.ShimmerStrength = v
+            buildFX()
+        end)
     tabVisual:Paragraph({
         Title = "Legenda das cores",
-        Desc = "Branca: caminho da branca\nVerde: bola alvo válida\nVermelha: bola errada\nRoxa: desvio da branca\nLaranja: mira do oponente\nAmarela: caçapas e força sugerida",
+        Desc = "Branca: caminho da branca\nVerde: bola alvo válida\nVermelha: bola errada\nRoxa: desvio da branca\nLaranja: mira do oponente\nAmarela: caçapas e força sugerida\nCiano: dica da IA",
     })
 
     --------------------------------------------------------------- Sistema
@@ -2209,10 +3021,10 @@ local function main()
     tabSystem:Section({ Title = "Atalhos de teclado" })
     tabSystem:Paragraph({
         Title = "Teclas",
-        Desc = "Shift direito: abrir/fechar o menu\nT: mirar na melhor bola\nG: jogar a melhor tacada\nB: levar a branca ao melhor ponto",
+        Desc = "Shift direito: abrir/fechar o menu\nT: mirar na melhor bola\nG: jogar a melhor tacada\nB: levar a branca ao melhor ponto\nH: mostrar a dica com o dedo",
     })
     tabSystem:Section({ Title = "Gerenciar" })
-    tabSystem:Paragraph({ Title = "AGN MENU", Desc = "por doinieate\nUI: WindUI (Footagesus)" })
+    tabSystem:Paragraph({ Title = "AGN MENU", Desc = "por " .. CREDITS .. "\nUI: WindUI (Footagesus)" })
     tabSystem:Button({
         Title = "Descarregar AGN MENU",
         Desc = "Desliga tudo e remove a interface",
@@ -2247,7 +3059,13 @@ local function main()
                 end
                 balls = string.format("\nBolas: ●%d  ◍%d", solids, stripes)
             end
-            text = (myTurn and "Vez: SUA VEZ" or "Vez: ADVERSÁRIO") .. "\nGrupo: " .. groupText .. balls
+            local ai = ""
+            local best = Solver.fresh(frameKey) and Solver.best or nil
+            if Config.AI and myTurn and best then
+                local name, power, difficulty = shotSummary(best)
+                ai = "\nIA: " .. name .. " • " .. power .. " • " .. difficulty
+            end
+            text = (myTurn and "Vez: SUA VEZ" or "Vez: ADVERSÁRIO") .. "\nGrupo: " .. groupText .. balls .. ai
         end
         if text ~= statusText then
             statusText = text
@@ -2265,7 +3083,12 @@ local function main()
         end
     end
 
-    local Auto = { busy = false, placed = false, turnKey = nil, cooldown = 0 }
+    local function releaseMagnet()
+        if Magnet.pocket then
+            Magnet.pocket, Magnet.ball, Magnet.dir, Magnet.key = nil, nil, nil, nil
+            Actions.releaseAim()
+        end
+    end
 
     -- Mira fixa: acompanha a melhor tacada deslizando (velocidade limitada)
     local function stickyStep(dt)
@@ -2299,8 +3122,156 @@ local function main()
         lockAim(input)
     end
 
+    -- Ímã de caçapa: direção que leva a bola alvo ao centro da caçapa (ou nil se inviável)
+    local function magnetSolve(sim, cue, ball, pocket)
+        local toPocket = pocket.MouthCentre - ball.Position
+        if toPocket.Magnitude < 0.5 then
+            return nil
+        end
+        local pocketDir = toPocket.Unit
+        if pocket.Normal.Magnitude > 0.01 and pocketDir:Dot(pocket.Normal) < 0.12 then
+            return nil
+        end
+        local ghost = ball.Position - pocketDir * Constants.BallDiameter
+        local toGhost = ghost - cue.Position
+        if toGhost.Magnitude < 0.5 then
+            return nil
+        end
+        local dir = toGhost.Unit
+        if dir:Dot(pocketDir) < 0.15 then
+            return nil
+        end
+        if pathBlocked(sim, ball, cue.Position, ghost) then
+            return nil
+        end
+        if pathBlocked(sim, ball, ball.Position, pocket.MouthCentre) then
+            return nil
+        end
+        return dir
+    end
+
+    local function magnetStep(dt)
+        if not (Config.AI and Config.AIMagnet) then
+            releaseMagnet()
+            return
+        end
+        local input = Live.Input
+        if anim or Auto.busy or not input or input.State ~= "Aiming" or not isMyTurn() then
+            releaseMagnet()
+            return
+        end
+        local sim = input.Simulation
+        local cue = sim and getCue(sim)
+        if not (cue and isActive(cue) and sim.Settled and frameKey) then
+            releaseMagnet()
+            return
+        end
+
+        local pointer = pointerPos()
+        local moved = Magnet.lastPointer and (pointer - Magnet.lastPointer).Magnitude or 0
+        Magnet.lastPointer = pointer
+
+        -- já centralizado: segura a mira e solta se o jogador puxar
+        if Magnet.pocket then
+            if Magnet.key ~= frameKey then
+                releaseMagnet()
+                return
+            end
+            local tolerance = Config.Stabilize and Config.StabilizeTol or 2.5
+            if (pointer - Magnet.anchorPointer).Magnitude > tolerance then
+                Magnet.blocked = Magnet.pocket
+                Magnet.cooldownUntil = os.clock() + 0.5
+                releaseMagnet()
+                return
+            end
+            local current = input.Direction
+            if not current or current.Magnitude < 1e-4 then
+                input.Direction = Magnet.dir
+            else
+                current = current.Unit
+                local target = Magnet.dir
+                local angle = math.acos(math.clamp(current:Dot(target), -1, 1))
+                if angle < 0.0008 then
+                    input.Direction = target
+                else
+                    local sign = (current.X * target.Y - current.Y * target.X) >= 0 and 1 or -1
+                    local rate = 9 * Config.MagnetSpeed
+                    local step = math.clamp(angle * (1 - math.exp(-dt * rate)), 0.0004, angle)
+                    local theta = math.atan2(current.Y, current.X) + sign * step
+                    input.Direction = Vector2.new(math.cos(theta), math.sin(theta))
+                end
+            end
+            lockAim(input)
+            return
+        end
+
+        -- procura uma bolha de caçapa tocada pela linha da bola alvo
+        if os.clock() < Magnet.cooldownUntil or moved > 18 then
+            return
+        end
+        local direction = input.Direction
+        if not direction or direction.Magnitude < 1e-4 then
+            return
+        end
+        direction = direction.Unit
+        local power = math.max(input.Power or 0, 0)
+        local spin = (input.Hud and input.Hud.Spin) or Vector2.zero
+        local prediction = predict("self", sim, direction, power, spin, frameKey)
+        if not (prediction and prediction.Kind == "Ball" and prediction.Other and prediction.ObjectDirection) then
+            Magnet.blocked = nil
+            return
+        end
+        local object = sim.Balls[prediction.Other]
+        if not (object and isActive(object) and isLegalFirst(prediction.Other)) then
+            return
+        end
+        local lineDir = prediction.ObjectDirection
+        if lineDir.Magnitude < 1e-4 then
+            return
+        end
+        lineDir = lineDir.Unit
+
+        local bestPocket, bestPerp = nil, math.huge
+        for _, pocket in ipairs(pockets) do
+            local v = pocket.VisualCentre - object.Position
+            local along = v:Dot(lineDir)
+            if along > 1 then
+                local perp = (v - lineDir * along).Magnitude
+                if perp <= Config.MagnetRadius and perp < bestPerp then
+                    bestPocket, bestPerp = pocket, perp
+                end
+            end
+        end
+        if not bestPocket then
+            Magnet.blocked = nil
+            return
+        end
+        if bestPocket == Magnet.blocked then
+            return
+        end
+        local newDir = magnetSolve(sim, cue, object, bestPocket)
+        if not newDir then
+            return
+        end
+        local off = math.acos(math.clamp(direction:Dot(newDir), -1, 1))
+        if off > math.rad(16) then
+            return
+        end
+
+        Magnet.pocket = bestPocket
+        Magnet.ball = object
+        Magnet.dir = newDir
+        Magnet.key = frameKey
+        Magnet.anchorPointer = pointer
+        Magnet.flashUntil = os.clock() + 1.2
+        lockAim(input)
+    end
+
     -- Assistência: só ajuda quando você já está perto da melhor tacada
     local function aimAssistStep(dt)
+        if Magnet.pocket then
+            return
+        end
         if not Config.AimAssist or Config.StickyAim or anim or Auto.busy then
             releaseAssist()
             return
@@ -2324,7 +3295,7 @@ local function main()
             releaseAssist()
             return
         end
-        local mouse = UserInputService:GetMouseLocation()
+        local mouse = pointerPos()
         local moved = lastMouse and (mouse - lastMouse).Magnitude or 0
         lastMouse = mouse
         if moved > 4 then
@@ -2343,6 +3314,7 @@ local function main()
         assistActive = true
     end
 
+    -- Movimento humano da mira: trechos com perfil suave + tremor que some ao chegar
     local function aimAnimStep()
         if not anim then
             return
@@ -2352,16 +3324,29 @@ local function main()
             anim = nil
             return
         end
-        local t = math.clamp((os.clock() - anim.start) / anim.duration, 0, 1)
-        local theta = anim.base + anim.turn * anim.total * ease(t)
+        local now = os.clock()
+        local seg = anim.segs[anim.idx]
+        if not seg then
+            anim = nil
+            return
+        end
+        local t = math.clamp((now - anim.segStart) / seg.dur, 0, 1)
+        local theta = seg.from + (seg.to - seg.from) * minJerk(t)
+        local tremor = anim.tremor * (math.sin(now * 17.3 + anim.p1) * 0.6 + math.sin(now * 29.1 + anim.p2) * 0.4)
+        theta += tremor * math.sin(math.pi * t)
         input.Direction = Vector2.new(math.cos(theta), math.sin(theta))
         if t >= 1 then
-            anim = nil
+            anim.idx += 1
+            anim.segStart = now
+            if anim.idx > #anim.segs then
+                anim = nil
+            end
         end
     end
 
     local function autoShot(fromBallInHand)
-        task.wait(math.max(Config.AutoDelay, 0.25))
+        local P = profile()
+        task.wait(math.max(vary(Config.AutoDelay * P.react, 0.35), 0.4))
         if not alive then
             return
         end
@@ -2371,8 +3356,32 @@ local function main()
             return
         end
         local shot = Solver.await()
+
+        -- sem tacada boa (ou erro no cálculo): joga a bola mais próxima para não perder a vez estando AFK
         if not shot then
-            return
+            local sim = input.Simulation
+            local cue = sim and getCue(sim)
+            if cue then
+                local nearest, nearestDist = nil, math.huge
+                for _, ball in ipairs(getTargets(sim)) do
+                    local dist = (ball.Position - cue.Position).Magnitude
+                    if dist > 0.5 and dist < nearestDist then
+                        nearest, nearestDist = ball, dist
+                    end
+                end
+                if nearest then
+                    local dir = (nearest.Position - cue.Position).Unit
+                    shot = {
+                        Dir = dir, Power = 0.5, Ball = nearest, Pocket = nil,
+                        Ghost = nearest.Position - dir * Constants.BallDiameter,
+                        CosCut = 0.5, Score = 0, Kind = "safety", PowerKey = "SOFT",
+                    }
+                    notify("Jogar sozinho", "Sem tacada boa • jogando a bola mais próxima")
+                end
+            end
+            if not shot then
+                return
+            end
         end
 
         if shot.Ball and shot.Ball.Number == 8 and shot.Kind ~= "safety" then
@@ -2410,9 +3419,16 @@ local function main()
             Solver.invalidate()
         end
 
+        -- Vigia: se uma jogada travar, libera para tentar de novo (importante estando AFK)
+        if Auto.busy and os.clock() - Auto.busySince > 45 then
+            Auto.busy = false
+            anim = nil
+            Actions.releaseAim()
+        end
+
         -- Garante uma solução fresca para a mira atual
         if myTurn and (state == "Aiming" or state == "Charging")
-            and (Config.GodGuides or Config.AimAssist or Config.StickyAim or Config.AutoPlay)
+            and (Config.GodGuides or Config.AimAssist or Config.StickyAim or Config.AutoPlay or Config.AI)
             and frameKey and not Solver.fresh(frameKey) then
             if not Solver.solving or Solver.solvingKey ~= frameKey then
                 Solver.request(false)
@@ -2434,6 +3450,7 @@ local function main()
         if Config.AutoPlay and myTurn and not Auto.busy and os.clock() > Auto.cooldown
             and (state == "Aiming" or (state == "BallInHand" and Auto.placed)) then
             Auto.busy = true
+            Auto.busySince = os.clock()
             local fromBallInHand = state == "BallInHand"
             task.spawn(function()
                 local ok, err = pcall(autoShot, fromBallInHand)
@@ -2445,6 +3462,36 @@ local function main()
         end
     end
 
+    -- IA: avisa a melhor jogada e chama o dedo guia uma vez por vez
+    local function aiStep()
+        if not Config.AI then
+            return
+        end
+        local input = Live.Input
+        if not input or input.State ~= "Aiming" or not isMyTurn() then
+            return
+        end
+        local best = Solver.fresh(frameKey) and Solver.best or nil
+        if not best then
+            return
+        end
+        if AIState.turn ~= Auto.turnKey then
+            AIState.turn = Auto.turnKey
+            AIState.notifyTurn = nil
+            AIState.fingerTurn = nil
+        end
+        if Config.AINotify and AIState.notifyTurn ~= AIState.turn then
+            AIState.notifyTurn = AIState.turn
+            local name, power, difficulty = shotSummary(best)
+            notify("AGN IA", name .. " • " .. power .. " • " .. difficulty)
+        end
+        if Config.AIFingerAuto and not Config.AutoPlay and AIState.fingerTurn ~= AIState.turn then
+            AIState.fingerTurn = AIState.turn
+            Finger.start = os.clock()
+            Finger.armedAt = os.clock()
+        end
+    end
+
     local frameErrorShown = false
     connect(RunService.RenderStepped, function(dt)
         frameId += 1
@@ -2453,8 +3500,10 @@ local function main()
             renderGuides()
             aimAnimStep()
             stickyStep(dt)
+            magnetStep(dt)
             aimAssistStep(dt)
             automationStep()
+            aiStep()
             if windowOpen and os.clock() - statusClock > 0.25 then
                 statusClock = os.clock()
                 updateStatus()
@@ -2467,6 +3516,19 @@ local function main()
                 notify("Erro interno", "Uma atualização falhou; o menu continua ativo")
             end
         end
+    end)
+
+    ----------------------------------------------------------------------
+    -- Anti-AFK
+    ----------------------------------------------------------------------
+    connect(player.Idled, function()
+        if not Config.AntiAFK then
+            return
+        end
+        pcall(function()
+            VirtualUser:CaptureController()
+            VirtualUser:ClickButton2(Vector2.new(0, 0))
+        end)
     end)
 
     ----------------------------------------------------------------------
@@ -2483,6 +3545,9 @@ local function main()
             task.spawn(Actions.shootBest)
         elseif key == Enum.KeyCode.B then
             task.spawn(Actions.placeBest)
+        elseif key == Enum.KeyCode.H then
+            Solver.request(false)
+            showFinger()
         end
     end)
 
@@ -2497,8 +3562,10 @@ local function main()
         unloaded = true
         alive = false
         anim = nil
+        Finger.start = nil
         FX.gen += 1
         Solver.invalidate()
+        Magnet.pocket = nil
         Actions.releaseAim()
         for _, connection in ipairs(connections) do
             connection:Disconnect()
