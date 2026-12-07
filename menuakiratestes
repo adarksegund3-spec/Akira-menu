@@ -1,16 +1,3 @@
---[[
-    JJs Hub · Atividade Física — Extreme Update
-    ----------------------------------------------------------------
-    Módulos, nesta ordem:
-      1) Núcleo ....... serviços, config, log, utilitários de texto
-      2) Jogo ......... remote da atividade, animação, contagem, travas
-      3) Interface .... Scan (lê a tela) · Policy (decide) · Press (clica) · Nav (coordena)
-      4) Métodos ...... Padrao (automático) e Chat (/jjs), independentes
-      5) UI ........... tema azul, componentes, páginas
-      6) Ligações ..... eventos, loops, encerramento
-    RightShift esconde/mostra o menu.
-]]
-
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -19,234 +6,66 @@ local TweenService = game:GetService("TweenService")
 local GuiService = game:GetService("GuiService")
 local plr = Players.LocalPlayer
 
-local function servico(nome)
-    local ok, s = pcall(function() return game:GetService(nome) end)
-    if ok then return s end
-end
-local TextChatService = servico("TextChatService")
-local VIM = servico("VirtualInputManager")
-local ENV = (getgenv and getgenv()) or _G
-if ENV.jjs_hub_kill then pcall(ENV.jjs_hub_kill) end
+if getgenv and getgenv().dp_af_kill then pcall(getgenv().dp_af_kill) end
 
--- capacidades do executor (usadas para escolher a estratégia de clique)
-local CAP = {
-    getconnections = type(getconnections) == "function",
-    firesignal = type(firesignal) == "function",
-    toque = VIM ~= nil,
-    icones = false,
-}
-
-local alive, conns, gui = true, {}, nil
-local function bind(sig, fn)
-    local c = sig:Connect(fn)
-    conns[#conns + 1] = c
-    return c
-end
-
-local cfg = {
-    metodo = "padrao", -- "padrao" | "chat"
-    on = false,        -- padrão em execução
-    anim = true,
-    autoUI = true,     -- padrão: resolver opções da tela
-    aprender = true,   -- aprender com cliques manuais
-    incluirTudo = false,
-    meta = 0,
-    rate = 0.65,
-}
-
--- módulos declarados antes para permitir referências cruzadas
-local Remote, Anim, Cont, Scan, Policy, Press, Nav, Padrao, Chat, Metodo, Compat =
-    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
-
--- ganchos da UI (sobrescritos quando a interface é construída)
-local UI = {}
-for _, nome in ipairs({ "status", "chip", "opcoes", "etapa", "limparEtapas", "log", "sync", "compat", "fechar" }) do
-    UI[nome] = function() end
-end
-
-------------------------------------------------------------------
--- 1) NÚCLEO
-------------------------------------------------------------------
-local function log(tipo, msg)
-    pcall(UI.log, { t = os.date("%H:%M:%S"), tipo = tipo, msg = tostring(msg) })
-end
-local function try(nome, fn, ...)
-    local ok, err = pcall(fn, ...)
-    if not ok then log("err", nome .. ": " .. tostring(err)) end
-    return ok
-end
-
-local ACENTOS = {
-    ["á"] = "a", ["à"] = "a", ["â"] = "a", ["ã"] = "a", ["ä"] = "a", ["Á"] = "a", ["À"] = "a", ["Â"] = "a", ["Ã"] = "a", ["Ä"] = "a",
-    ["é"] = "e", ["è"] = "e", ["ê"] = "e", ["ë"] = "e", ["É"] = "e", ["È"] = "e", ["Ê"] = "e", ["Ë"] = "e",
-    ["í"] = "i", ["ì"] = "i", ["î"] = "i", ["Í"] = "i", ["Ì"] = "i", ["Î"] = "i",
-    ["ó"] = "o", ["ò"] = "o", ["ô"] = "o", ["õ"] = "o", ["ö"] = "o", ["Ó"] = "o", ["Ò"] = "o", ["Ô"] = "o", ["Õ"] = "o", ["Ö"] = "o",
-    ["ú"] = "u", ["ù"] = "u", ["û"] = "u", ["ü"] = "u", ["Ú"] = "u", ["Ù"] = "u", ["Û"] = "u", ["Ü"] = "u",
-    ["ç"] = "c", ["Ç"] = "c",
-}
-local function limpar(s)
-    s = tostring(s or "")
-    s = s:gsub("<[^>]+>", "")
-    s = s:gsub("%s+", " ")
-    return (s:match("^%s*(.-)%s*$"))
-end
-local function norm(s)
-    s = limpar(s)
-    s = s:gsub(utf8.charpattern, function(ch) return ACENTOS[ch] end)
-    return s:lower()
-end
-local function palavras(n)
-    local t = {}
-    for w in n:gmatch("[^%s%p]+") do t[w] = true end
-    return t
-end
-local function casaPalavra(ws, lista)
-    for _, p in ipairs(lista) do if ws[p] then return true end end
-    return false
-end
-local function casaSub(n, lista)
-    for _, p in ipairs(lista) do if n:find(p, 1, true) then return true end end
-    return false
-end
-
--- léxico: apenas uma ajuda para pontuar/evitar. A detecção das opções NÃO depende dele.
-local LEX = {
-    proibido = { "robux", "comprar", "compra ", "buy", "purchase", "gamepass", "premium", "donate", "doar", "loja", "shop",
-        "report", "reportar", "delete", "deletar", "excluir", "reset", "resetar", "sair", "exit", "leave", "quit", "r$" },
-    evitar = { "cancelar", "cancel", "fechar", "close", "voltar", "back", "nao", "no", "recusar", "decline", "negar", "skip", "pular", "x" },
-    evitarIcone = { "close", "fechar", "exit", "cancel", "back", "sair" },
-    afirma = { "iniciar", "inicia", "comecar", "start", "play", "jogar", "confirmar", "confirm", "ok", "sim", "yes", "continuar",
-        "continue", "proximo", "next", "aceitar", "accept", "pronto", "ready", "fazer", "treinar", "exercicio", "vamos", "go" },
-    tema = { "polich", "jumping", "jj" },
-}
-
-------------------------------------------------------------------
--- 2) JOGO
-------------------------------------------------------------------
-local ATIV = { nome = "Polichinelos", chave = "polich" }
-local af = { ativo = false, enviadas = 0, conta = 0, track = nil, mov = nil, ultReal = nil, semMudar = 0 }
+local cfg = { sel = "Polichinelos", anim = true, on = false, meta = 0, rate = 0.65 }
+local conns = {}
 
 local function getChar()
     local c = plr.Character
     return c, c and c:FindFirstChildOfClass("Humanoid"), c and c:FindFirstChild("HumanoidRootPart")
 end
-local function fire(r, ...) return (pcall(r.FireServer, r, ...)) end
-local function meta() return math.floor(tonumber(cfg.meta) or 0) end
 
--- localiza o remote: caminho conhecido primeiro, depois varredura por nome (com limite de frequência)
-Remote.cache, Remote.ultima = nil, 0
-function Remote.get()
-    local r = Remote.cache
-    if r and r.Parent then return r end
-    Remote.cache = nil
-    if os.clock() - Remote.ultima < 2.5 then return nil end
-    Remote.ultima = os.clock()
+local LISTA = { "Polichinelos", "Flexões", "Barra Fixa" }
+local ARGS = { ["Barra Fixa"] = "BarraFixa" }
+local CHAVES = { ["Polichinelos"] = "polich", ["Flexões"] = "flex", ["Barra Fixa"] = "barra" }
+
+local af = { ativo = nil, enviadas = 0, conta = 0, ultimo = 0, anims = {}, track = nil, mov = nil }
+
+local function arg(n) return ARGS[n] or n end
+
+local function getRemote(nome)
     local pasta = RS:FindFirstChild("Remotes")
-    r = pasta and pasta:FindFirstChild(ATIV.nome)
-    if not (r and r:IsA("RemoteEvent")) then
-        r = nil
-        local n = 0
-        for _, d in ipairs(RS:GetDescendants()) do
-            n = n + 1
-            if n % 400 == 0 then task.wait() end
-            if d:IsA("RemoteEvent") then
-                local nm = d.Name:lower()
-                if nm:find(ATIV.chave, 1, true) or nm:find("jumping", 1, true) or nm:find("jjs", 1, true) then
-                    r = d
-                    break
-                end
-            end
-        end
-    end
-    Remote.cache = r
-    return r
+    local r = pasta and (pasta:FindFirstChild(nome) or pasta:FindFirstChild("Polichinelos"))
+    if r and r:IsA("RemoteEvent") then return r end
 end
 
--- contagem real do jogo (atributo ou rótulo "Contagem: N"); nil se não houver fonte
-Cont.lbl, Cont.ultima, Cont.buscando = nil, 0, false
-function Cont.buscar()
-    local pg = plr:FindFirstChild("PlayerGui")
-    if not pg then return end
-    local n = 0
-    local function varre(raiz)
-        for _, d in ipairs(raiz:GetDescendants()) do
-            n = n + 1
-            if n % 500 == 0 then task.wait() end
-            if d:IsA("TextLabel") and limpar(d.Text):match("[Cc]ontagem:%s*%d+") then
-                Cont.lbl = d
-                return true
-            end
-        end
-    end
-    local pref = pg:FindFirstChild("AtividadesFisicas")
-    if pref and varre(pref) then return end
-    for _, sg in ipairs(pg:GetChildren()) do
-        if sg:IsA("ScreenGui") and sg ~= gui and sg ~= pref and sg.Name ~= "TouchGui" then
-            if varre(sg) then return end
-        end
-    end
-end
-function Cont.real()
-    local a = tonumber(plr:GetAttribute("AtividadeFisicaContagem"))
-    if a then return a end
-    local lbl = Cont.lbl
-    if not (lbl and lbl.Parent) then
-        Cont.lbl, lbl = nil, nil
-        if af.ativo and not Cont.buscando and os.clock() - Cont.ultima > 3 then
-            Cont.ultima, Cont.buscando = os.clock(), true
-            task.spawn(function()
-                try("contagem", Cont.buscar)
-                Cont.buscando = false
-            end)
-        end
-    end
-    if lbl then return tonumber(limpar(lbl.Text):match("[Cc]ontagem:%s*(%d+)")) end
-end
-local function contagem() return Cont.real() or af.conta end
-
--- animação do exercício (procura uma vez, em segundo plano)
-Anim.obj, Anim.buscando = nil, false
-function Anim.find()
-    if Anim.obj ~= nil or Anim.buscando then return end
-    Anim.buscando = true
-    task.spawn(function()
-        local lugares = { RS }
-        for _, x in ipairs({ servico("StarterPlayer"), plr:FindFirstChild("PlayerScripts"), plr:FindFirstChild("PlayerGui") }) do
-            lugares[#lugares + 1] = x
-        end
-        local quase, n = nil, 0
-        for _, lugar in ipairs(lugares) do
+local function acharAnim(nome)
+    if af.anims[nome] ~= nil then return af.anims[nome] end
+    local chave = CHAVES[nome] or nome:lower()
+    local lugares = { RS, game:GetService("StarterPlayer"), plr:FindFirstChild("PlayerScripts"), plr:FindFirstChild("PlayerGui") }
+    local quase
+    for _, lugar in ipairs(lugares) do
+        if lugar then
             for _, d in ipairs(lugar:GetDescendants()) do
-                n = n + 1
-                if n % 500 == 0 then task.wait() end
-                if d:IsA("Animation") and d.AnimationId ~= "" and not (gui and d:IsDescendantOf(gui)) then
-                    if d.Name == ATIV.nome then
-                        Anim.obj = d
-                        Anim.buscando = false
-                        return
+                if d:IsA("Animation") and d.AnimationId ~= "" then
+                    if d.Name == nome or d.Name == arg(nome) then
+                        af.anims[nome] = d
+                        return d
                     end
                     local txt = (d.Name .. " " .. (d.Parent and d.Parent.Name or "")):lower()
-                    if not quase and txt:find(ATIV.chave, 1, true) and not txt:find("idle", 1, true) then quase = d end
+                    if not quase and txt:find(chave) and not txt:find("idle") then quase = d end
                 end
             end
         end
-        Anim.obj = quase or false
-        Anim.buscando = false
-    end)
+    end
+    af.anims[nome] = quase or false
+    return af.anims[nome]
 end
-function Anim.stop()
+
+local function pararAnim()
     if af.track then pcall(function() af.track:Stop(0.2) end) end
     af.track = nil
 end
-function Anim.play()
-    Anim.stop()
+
+local function tocarAnim(nome)
+    pararAnim()
     if not cfg.anim then return end
-    Anim.find()
-    local a = Anim.obj
+    local a = acharAnim(nome)
     local _, hum = getChar()
-    if not a or not hum then return end
-    local animator = hum:FindFirstChildOfClass("Animator") or hum
-    try("animação", function()
+    local animator = hum and (hum:FindFirstChildOfClass("Animator") or hum)
+    if not a or not animator then return end
+    pcall(function()
         af.track = animator:LoadAnimation(a)
         af.track.Looped = true
         af.track:Play(0.2)
@@ -259,6 +78,7 @@ local function salvarMov()
         af.mov = { ws = math.max(hum.WalkSpeed, 16), jp = math.max(hum.JumpPower, 50), jh = math.max(hum.JumpHeight, 7.2) }
     end
 end
+
 local function destravar()
     local _, hum, root = getChar()
     local m = af.mov or { ws = 16, jp = 50, jh = 7.2 }
@@ -283,1835 +103,1052 @@ local function destravar()
     end)
     af.mov = nil
 end
+
 local function finalizar()
-    Anim.stop()
+    pararAnim()
     if af.ativo then
-        local r = Remote.get()
-        if r then fire(r, "Stop") end
+        local r = getRemote(af.ativo)
+        if r then pcall(function() r:FireServer("Stop") end) end
         task.delay(0.3, destravar)
         task.delay(1.5, destravar)
     end
-    af.ativo = false
+    af.ativo = nil
 end
 
-------------------------------------------------------------------
--- 3) INTERFACE DO JOGO
---    Scan  : descobre as opções clicáveis visíveis (sem nomes/posições fixas)
---    Policy: decide qual opção faz sentido (léxico só como apoio + aprendizado)
---    Press : executa o clique com várias estratégias e confere o efeito
---    Nav   : coordena baseline, rastreio de cliques do usuário e segurança
-------------------------------------------------------------------
-local IGNORAR = { TouchGui = true, ContextActionGui = true, ControlGui = true }
-
-function Scan.visivel(el)
-    local cur = el
-    while cur and cur ~= game do
-        if cur:IsA("GuiObject") then
-            if not cur.Visible then return false end
-        elseif cur:IsA("ScreenGui") then
-            return cur.Enabled
-        end
-        cur = cur.Parent
-    end
-    return false
-end
-function Scan.retangulo(el)
-    local sg = el:FindFirstAncestorWhichIsA("ScreenGui")
-    local inset = (sg and not sg.IgnoreGuiInset) and GuiService:GetGuiInset().Y or 0
-    local p, s = el.AbsolutePosition, el.AbsoluteSize
-    return p.X, p.Y + inset, s.X, s.Y
-end
-function Scan.rotulo(el)
-    if el:IsA("TextButton") or el:IsA("TextLabel") then
-        local t = limpar(el.Text)
-        if t ~= "" then return t end
-    end
-    local n = 0
-    for _, d in ipairs(el:GetDescendants()) do
-        n = n + 1
-        if n > 16 then break end
-        if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Visible then
-            local t = limpar(d.Text)
-            if t ~= "" then return t end
-        end
-    end
-    return "[" .. el.Name .. "]"
-end
-function Scan.painel(el)
-    local p = el.Parent
-    local s0 = el.AbsoluteSize
-    while p and p:IsA("GuiObject") do
-        local s = p.AbsoluteSize
-        if s.X >= 120 and s.Y >= 70 and (s.X > s0.X + 8 or s.Y > s0.Y + 8) then return p end
-        p = p.Parent
-    end
-    return el:FindFirstAncestorWhichIsA("ScreenGui")
-end
-function Scan.temEntrada(d)
-    if not CAP.getconnections then return false end
-    local ok, res = pcall(function() return #getconnections(d.InputBegan) > 0 or #getconnections(d.InputEnded) > 0 end)
-    return ok and res
-end
-function Scan.rec(el, tipo)
-    local x, y, w, h = Scan.retangulo(el)
-    if w < 6 or h < 6 then return nil end
-    local vp = gui.AbsoluteSize
-    local cx, cy = x + w / 2, y + h / 2
-    if cx < 0 or cy < 0 or cx > vp.X or cy > vp.Y then return nil end
-    local label = Scan.rotulo(el)
-    local n = norm(label)
-    local icone = label:sub(1, 1) == "["
-    local painel = Scan.painel(el)
-    local px, py, pw, ph = 0, 0, vp.X, vp.Y
-    if painel and painel:IsA("GuiObject") then
-        px, py, pw, ph = painel.AbsolutePosition.X, painel.AbsolutePosition.Y, painel.AbsoluteSize.X, painel.AbsoluteSize.Y
-    end
-    local fx = pw > 0 and math.floor((el.AbsolutePosition.X - px) / pw * 4) or 0
-    local fy = ph > 0 and math.floor((el.AbsolutePosition.Y - py) / ph * 4) or 0
-    local sig
-    if icone then
-        sig = el.ClassName .. "|" .. (el:IsA("ImageButton") and el.Image or "") .. "|" .. fx .. "," .. fy
-    else
-        sig = el.ClassName .. "|" .. n
-    end
-    return { el = el, tipo = tipo, label = label, n = n, ws = palavras(n), icone = icone, painel = painel or el, sig = sig, area = w * h }
-end
--- varre os ScreenGuis do jogador em blocos (sem congelar) e devolve as opções visíveis
-function Scan.coletar()
-    local out = {}
-    local pg = plr:FindFirstChild("PlayerGui")
-    if not (pg and gui) then return out end
-    local n = 0
-    for _, sg in ipairs(pg:GetChildren()) do
-        if sg:IsA("ScreenGui") and sg ~= gui and sg.Enabled and not IGNORAR[sg.Name] then
-            for _, d in ipairs(sg:GetDescendants()) do
-                n = n + 1
-                if n % 600 == 0 then task.wait() end
-                if d:IsA("GuiObject") then
-                    local tipo
-                    if d:IsA("GuiButton") then tipo = "botao"
-                    elseif d.Active and Scan.temEntrada(d) then tipo = "interativo" end
-                    if tipo and Scan.visivel(d) then
-                        local ok, rec = pcall(Scan.rec, d, tipo)
-                        if ok and rec then out[#out + 1] = rec end
-                    end
-                end
-            end
-        end
-    end
-    return out
-end
-function Scan.assinatura(lista)
-    local t = {}
-    for _, r in ipairs(lista) do t[#t + 1] = r.sig end
-    table.sort(t)
-    return table.concat(t, "\n")
-end
-function Scan.snap(el)
-    if not el.Parent then return "x" end
-    local t = { tostring(Scan.visivel(el)), tostring(el.AbsoluteSize), tostring(el.BackgroundColor3), tostring(el.BackgroundTransparency) }
-    if el:IsA("TextButton") then t[#t + 1] = el.Text end
-    if el:IsA("ImageButton") then t[#t + 1] = el.Image .. tostring(el.ImageColor3) end
-    t[#t + 1] = tostring(#el:GetChildren())
-    return table.concat(t, "|")
+local function contagem()
+    local a = tonumber(plr:GetAttribute("AtividadeFisicaContagem"))
+    if a then return a end
+    local node = plr:FindFirstChild("PlayerGui")
+    node = node and node:FindFirstChild("AtividadesFisicas")
+    for _, k in ipairs({ "Main", "Background", "Infos", "Description" }) do node = node and node:FindFirstChild(k) end
+    local n = node and node:IsA("TextLabel") and tonumber(node.Text:match("Contagem:%s*(%d+)"))
+    return n or af.conta
 end
 
--- Política -------------------------------------------------------
-function Policy.classe(r)
-    if casaSub(r.n, LEX.proibido) then return "proibido" end
-    if r.icone and casaSub(r.n, LEX.evitarIcone) then return "evitar" end
-    if casaPalavra(r.ws, LEX.evitar) then return "evitar" end
-    return "neutro"
-end
-function Policy.lex(r)
-    local p = 0
-    if casaSub(r.n, LEX.tema) then p = p + 4 end
-    if casaPalavra(r.ws, LEX.afirma) then p = p + 3 end
-    return p
-end
--- g = lista de { r, classe, lex }; devolve o alvo e o motivo, ou nil se não houver confiança
-function Policy.escolher(g, ctx)
-    local melhor, bn = nil, 0
-    for _, o in ipairs(g) do
-        local n = Nav.aprendidos[o.r.sig]
-        if n and n > bn then melhor, bn = o, n end
-    end
-    if melhor then return melhor, "aprendida" end
-    local cand = {}
-    for _, o in ipairs(g) do
-        if o.classe == "neutro" then cand[#cand + 1] = o end
-    end
-    if #cand == 0 then return nil end
-    table.sort(cand, function(a, b)
-        if a.lex ~= b.lex then return a.lex > b.lex end
-        return a.r.area > b.r.area
-    end)
-    local a, b = cand[1], cand[2]
-    if not b then
-        if a.lex > 0 then return a, "opção reconhecida" end
-        if ctx then return a, "única opção" end
-        return nil
-    end
-    if a.lex >= 3 and a.lex > b.lex then return a, "melhor correspondência" end
-    return nil
-end
+local function meta() return math.floor(tonumber(cfg.meta) or 0) end
 
--- Clique ---------------------------------------------------------
-Press.errosToque = 0
-function Press.sinal(el, ...)
-    if not (CAP.firesignal or CAP.getconnections) then return false end
-    local feito = false
-    for _, nome in ipairs({ ... }) do
-        local sig = el[nome]
-        local okc, cx = true, nil
-        if CAP.getconnections then okc, cx = pcall(getconnections, sig) end
-        if not (CAP.getconnections and (not okc or #cx == 0)) then
-            if CAP.firesignal then
-                if pcall(firesignal, sig) then feito = true end
-            elseif okc then
-                for _, c in ipairs(cx) do
-                    if pcall(function() c:Fire() end) then feito = true end
-                end
-            end
-        end
-    end
-    return feito
-end
-function Press.noTopo(el, cx, cy)
-    local pg = plr:FindFirstChild("PlayerGui")
-    if not pg then return false end
-    local inset = GuiService:GetGuiInset().Y
-    for _, yy in ipairs({ cy, cy - inset }) do
-        local ok, lst = pcall(function() return pg:GetGuiObjectsAtPosition(cx, yy) end)
-        if ok and lst and #lst > 0 then
-            local topo = lst[1]
-            if topo == el or topo:IsDescendantOf(el) or el:IsDescendantOf(topo) then return true end
-        end
-    end
-    return false
-end
-function Press.toque(r)
-    if not (VIM and CAP.toque) then return false end
-    local x, y, w, h = Scan.retangulo(r.el)
-    local cx, cy = x + w / 2, y + h / 2
-    if not Press.noTopo(r.el, cx, cy) then return false end
-    local ok = pcall(function()
-        VIM:SendMouseButtonEvent(cx, cy, 0, true, game, 0)
-        task.wait(0.06)
-        VIM:SendMouseButtonEvent(cx, cy, 0, false, game, 0)
-    end)
-    if ok then
-        Press.errosToque = 0
-    else
-        Press.errosToque = Press.errosToque + 1
-        if Press.errosToque >= 3 then CAP.toque = false end
-    end
-    return ok
-end
-local ESTRATEGIAS = {
-    { nome = "sinal Activated", f = function(r) return Press.sinal(r.el, "Activated") end },
-    { nome = "sinal Click", f = function(r) return Press.sinal(r.el, "MouseButton1Click") end },
-    { nome = "sinal Down/Up", f = function(r) return Press.sinal(r.el, "MouseButton1Down", "MouseButton1Up") end },
-    { nome = "toque", f = Press.toque },
+local cor = {
+    bg = Color3.fromRGB(15, 15, 16),
+    side = Color3.fromRGB(19, 19, 20),
+    card = Color3.fromRGB(24, 24, 25),
+    alt = Color3.fromRGB(34, 34, 36),
+    hover = Color3.fromRGB(44, 44, 47),
+    borda = Color3.fromRGB(37, 37, 40),
+    linha = Color3.fromRGB(31, 31, 33),
+    texto = Color3.fromRGB(236, 236, 240),
+    dim = Color3.fromRGB(140, 140, 150),
+    mute = Color3.fromRGB(86, 86, 92),
+    acc = Color3.fromRGB(236, 236, 240),
+    off = Color3.fromRGB(44, 44, 47),
 }
-function Press.efeito(r, antes)
-    local el = r.el
-    if not el.Parent or not Scan.visivel(el) then return true end
-    if Scan.snap(el) ~= antes.snap then return true end
-    return Scan.assinatura(Scan.coletar()) ~= antes.assinatura
+cor.accEsc = cor.acc:Lerp(cor.bg, 0.78)
+local bold = Font.new("rbxasset://fonts/families/GothamSSm.json", Enum.FontWeight.Bold)
+local med = Font.new("rbxasset://fonts/families/GothamSSm.json", Enum.FontWeight.Medium)
+local reg = Font.new("rbxasset://fonts/families/GothamSSm.json", Enum.FontWeight.Regular)
+
+local function make(class, props)
+    local o = Instance.new(class)
+    for k, v in pairs(props) do
+        if k ~= "Parent" then o[k] = v end
+    end
+    o.Parent = props.Parent
+    return o
 end
-function Press.executar(r)
-    local el = r.el
-    if not (el.Parent and Scan.visivel(el)) then return false, "sumiu antes do clique" end
-    local antes = { snap = Scan.snap(el), assinatura = Scan.assinatura(Nav.ultimaLista or {}) }
-    local ordem = {}
-    if r.tipo == "botao" then
-        local pref = Nav.estrategia[r.sig]
-        if pref then ordem[1] = pref end
-        for i = 1, #ESTRATEGIAS do
-            if i ~= pref then ordem[#ordem + 1] = i end
-        end
-    else
-        ordem = { 4 }
-    end
-    for _, i in ipairs(ordem) do
-        local est = ESTRATEGIAS[i]
-        if est.f(r) then
-            task.wait(0.35)
-            if Press.efeito(r, antes) then
-                Nav.estrategia[r.sig] = i
-                return true, est.nome
-            end
-            antes.snap = Scan.snap(el)
-        end
-    end
-    return false, "sem efeito"
+local Q, BACK, SINE = Enum.EasingStyle.Quint, Enum.EasingStyle.Back, Enum.EasingStyle.Sine
+local function tw(o, props, t, estilo, dir)
+    local x = TweenService:Create(o, TweenInfo.new(t or 0.2, estilo or Q, dir or Enum.EasingDirection.Out), props)
+    x:Play()
+    return x
+end
+local function loop(o, props, t, estilo, volta)
+    local x = TweenService:Create(o, TweenInfo.new(t, estilo or Enum.EasingStyle.Linear, Enum.EasingDirection.InOut, -1, volta or false), props)
+    x:Play()
+    return x
+end
+local function round(o, r) make("UICorner", { CornerRadius = UDim.new(0, r or 8), Parent = o }) end
+local function borda(o, c, t) return make("UIStroke", { Color = c or cor.borda, Thickness = t or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = o }) end
+local function brilho(pai, larg)
+    local g = make("UIGradient", { Rotation = 20, Offset = Vector2.new(-1, 0), Transparency = NumberSequence.new({
+        NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5 - larg, 1), NumberSequenceKeypoint.new(0.5, 0.55),
+        NumberSequenceKeypoint.new(0.5 + larg, 1), NumberSequenceKeypoint.new(1, 1) }), Parent = pai })
+    return g
 end
 
--- Navegador ------------------------------------------------------
-Nav.modo = nil -- nil | "observar" | "agir"
-Nav.opcoes, Nav.ultimaLista, Nav.base, Nav.snapshot, Nav.snapshotT = {}, {}, {}, nil, 0
-Nav.ligados, Nav.aprendidos, Nav.ignorados, Nav.estrategia, Nav.prensas = {}, {}, {}, {}, {}
-Nav.etapa, Nav.falhas, Nav.refTempo, Nav.ultimaVista, Nav.avisoAmb = 0, 0, 0, 0, 0
-Nav.pressionando, Nav.capturando = false, false
-local LIMITE_POR_MIN = 40
+local atlas
+local esperando = {}
+local function setIcon(img, nome)
+    local e = atlas and atlas[nome]
+    if not e then return false end
+    img.Image = "rbxassetid://" .. tostring(e[1])
+    img.ImageRectSize = Vector2.new(e[2][1], e[2][2])
+    img.ImageRectOffset = Vector2.new(e[3][1], e[3][2])
+    return true
+end
+local function icone(pai, nome, tam, c)
+    local img = make("ImageLabel", { BackgroundTransparency = 1, Size = UDim2.fromOffset(tam, tam), ImageColor3 = c or cor.texto,
+        ScaleType = Enum.ScaleType.Fit, Parent = pai })
+    if not setIcon(img, nome) then esperando[#esperando + 1] = { img, nome } end
+    return img
+end
+task.spawn(function()
+    local ok, res = pcall(function()
+        return loadstring(game:HttpGet("https://raw.githubusercontent.com/SiriusSoftwareLtd/Rayfield/refs/heads/main/icons.lua"))()
+    end)
+    if not ok or type(res) ~= "table" then return end
+    atlas = res["48px"] or res["24px"] or res
+    for _, p in ipairs(esperando) do
+        if p[1].Parent then setIcon(p[1], p[2]) end
+    end
+    esperando = {}
+end)
 
-local function conjunto(lista)
-    local b = setmetatable({}, { __mode = "k" })
-    for _, r in ipairs(lista) do b[r.el] = true end
+local gui = make("ScreenGui", { Name = "dp_af", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling })
+if not pcall(function() gui.Parent = gethui and gethui() or game:GetService("CoreGui") end) or not gui.Parent then
+    gui.Parent = plr:WaitForChild("PlayerGui")
+end
+
+local LARG, ALT, SIDE = 600, 410, 170
+local raiz = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(LARG, ALT),
+    BackgroundTransparency = 1, Visible = false, Parent = gui })
+local escala = make("UIScale", { Scale = 0.92, Parent = raiz })
+local sombra = make("ImageLabel", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 6), Size = UDim2.new(1, 70, 1, 70),
+    BackgroundTransparency = 1, Image = "rbxassetid://6014261993", ImageColor3 = Color3.new(0, 0, 0), ImageTransparency = 1,
+    ScaleType = Enum.ScaleType.Slice, SliceCenter = Rect.new(49, 49, 450, 450), Parent = raiz })
+local janela = make("CanvasGroup", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = cor.bg, BorderSizePixel = 0, GroupTransparency = 1, Parent = raiz })
+round(janela, 14)
+local jborda = make("Frame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ZIndex = 50, Parent = raiz })
+round(jborda, 14)
+pcall(function() jborda.Interactable = false end)
+borda(jborda, cor.borda)
+local jbStroke = jborda:FindFirstChildOfClass("UIStroke")
+jbStroke.Transparency = 1
+
+local fio = make("Frame", { Size = UDim2.new(1, 0, 0, 2), BackgroundColor3 = cor.acc, BorderSizePixel = 0, ZIndex = 10, Parent = janela })
+local fioG = make("UIGradient", { Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, 0),
+    NumberSequenceKeypoint.new(1, 1) }), Offset = Vector2.new(-1, 0), Parent = fio })
+loop(fioG, { Offset = Vector2.new(1, 0) }, 3.2, SINE)
+
+local side = make("Frame", { Size = UDim2.new(0, SIDE, 1, 0), BackgroundColor3 = cor.side, BorderSizePixel = 0, Parent = janela })
+make("Frame", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), Size = UDim2.new(0, 1, 1, 0), BackgroundColor3 = cor.linha,
+    BorderSizePixel = 0, Parent = side })
+
+local function logo(pai, tam, txtTam)
+    local box = make("Frame", { Size = UDim2.fromOffset(tam, tam), BackgroundColor3 = Color3.new(1, 1, 1), Parent = pai })
+    round(box, math.floor(tam * 0.28))
+    local g = make("UIGradient", { Color = ColorSequence.new(cor.acc, cor.acc:Lerp(Color3.new(0, 0, 0), 0.45)), Rotation = 45, Parent = box })
+    loop(g, { Rotation = 405 }, 7)
+    make("TextLabel", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Text = "DP", TextColor3 = cor.bg, FontFace = bold,
+        TextSize = txtTam, Parent = box })
+    return box
+end
+
+local logoBox = logo(side, 34, 14)
+logoBox.Position = UDim2.fromOffset(16, 18)
+local logoSc = make("UIScale", { Parent = logoBox })
+make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(60, 19), Size = UDim2.fromOffset(100, 16), Text = "DP",
+    TextColor3 = cor.texto, FontFace = bold, TextSize = 15, TextXAlignment = Enum.TextXAlignment.Left, Parent = side })
+make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(60, 36), Size = UDim2.fromOffset(100, 14), Text = "Atividade física",
+    TextColor3 = cor.dim, FontFace = reg, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, Parent = side })
+logoBox.MouseEnter:Connect(function() tw(logoSc, { Scale = 1.08 }, 0.35, BACK) end)
+logoBox.MouseLeave:Connect(function() tw(logoSc, { Scale = 1 }, 0.3) end)
+
+make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(18, 72), Size = UDim2.fromOffset(120, 12), Text = "MENU",
+    TextColor3 = cor.mute, FontFace = bold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, Parent = side })
+
+local navHL = make("Frame", { Position = UDim2.fromOffset(10, 90), Size = UDim2.new(1, -20, 0, 36), BackgroundColor3 = cor.alt, Parent = side })
+round(navHL, 9)
+local navBar = make("Frame", { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0), Size = UDim2.fromOffset(3, 18),
+    BackgroundColor3 = cor.acc, BorderSizePixel = 0, Parent = navHL })
+round(navBar, 2)
+
+local perfil = make("Frame", { AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 10, 1, -10), Size = UDim2.new(1, -20, 0, 48),
+    BackgroundColor3 = cor.card, Parent = side })
+round(perfil, 10)
+borda(perfil, cor.linha)
+local pAv = make("ImageLabel", { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 8, 0.5, 0), Size = UDim2.fromOffset(32, 32),
+    BackgroundColor3 = cor.alt, Image = "", Parent = perfil })
+round(pAv, 16)
+task.spawn(function()
+    local ok, img = pcall(function()
+        return Players:GetUserThumbnailAsync(plr.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size48x48)
+    end)
+    if ok and img then pAv.Image = img end
+end)
+local online = make("Frame", { AnchorPoint = Vector2.new(1, 1), Position = UDim2.fromScale(1, 1), Size = UDim2.fromOffset(10, 10),
+    BackgroundColor3 = Color3.fromRGB(80, 210, 120), Parent = pAv })
+round(online, 5)
+borda(online, cor.card, 2)
+make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(48, 8), Size = UDim2.new(1, -54, 0, 16), Text = plr.DisplayName,
+    TextColor3 = cor.texto, FontFace = med, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Parent = perfil })
+make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(48, 25), Size = UDim2.new(1, -54, 0, 13), Text = "by Angel & Ninhoous",
+    TextColor3 = cor.mute, FontFace = reg, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Parent = perfil })
+
+local conteudo = make("Frame", { Position = UDim2.fromOffset(SIDE, 0), Size = UDim2.new(1, -SIDE, 1, 0), BackgroundTransparency = 1,
+    ClipsDescendants = true, Parent = janela })
+local topo = make("Frame", { Size = UDim2.new(1, 0, 0, 60), BackgroundTransparency = 1, Parent = conteudo })
+make("Frame", { AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = cor.linha,
+    BorderSizePixel = 0, Parent = topo })
+local topoIcBox = make("Frame", { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 18, 0.5, 0), Size = UDim2.fromOffset(32, 32),
+    BackgroundColor3 = cor.accEsc, Parent = topo })
+round(topoIcBox, 9)
+local topoIc = icone(topoIcBox, "activity", 16, cor.acc)
+topoIc.AnchorPoint = Vector2.new(0.5, 0.5)
+topoIc.Position = UDim2.fromScale(0.5, 0.5)
+local topoTxt = make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(60, 13), Size = UDim2.new(1, -200, 0, 18),
+    Text = "Atividade", TextColor3 = cor.texto, FontFace = bold, TextSize = 16, TextXAlignment = Enum.TextXAlignment.Left, Parent = topo })
+local topoSub = make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(60, 32), Size = UDim2.new(1, -200, 0, 14),
+    Text = "", TextColor3 = cor.dim, FontFace = reg, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, Parent = topo })
+
+local function botaoTopo(nome, x, perigo)
+    local b = make("TextButton", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, x, 0.5, 0), Size = UDim2.fromOffset(28, 28),
+        BackgroundColor3 = cor.card, Text = "", AutoButtonColor = false, Parent = topo })
+    round(b, 8)
+    local st = borda(b, cor.borda)
+    local i = icone(b, nome, 14, cor.dim)
+    i.AnchorPoint = Vector2.new(0.5, 0.5)
+    i.Position = UDim2.fromScale(0.5, 0.5)
+    local quente = perigo and cor.acc or cor.texto
+    b.MouseEnter:Connect(function()
+        tw(b, { BackgroundColor3 = perigo and cor.accEsc or cor.hover }, 0.15)
+        tw(st, { Color = perigo and cor.acc or cor.hover }, 0.15)
+        tw(i, { ImageColor3 = quente, Rotation = perigo and 90 or 0 }, 0.3)
+    end)
+    b.MouseLeave:Connect(function()
+        tw(b, { BackgroundColor3 = cor.card }, 0.2)
+        tw(st, { Color = cor.borda }, 0.2)
+        tw(i, { ImageColor3 = cor.dim, Rotation = 0 }, 0.3)
+    end)
     return b
 end
-function Nav.contexto() return os.clock() - Nav.refTempo < 8 end
-function Nav.tirarSnapshot()
-    Nav.snapshot, Nav.snapshotT = conjunto(Scan.coletar()), os.clock()
-end
-function Nav.iniciar(modo, base)
-    Nav.modo = modo
-    Nav.opcoes, Nav.ignorados, Nav.falhas = {}, {}, 0
-    Nav.refTempo, Nav.ultimaVista = os.clock(), os.clock()
-    if base then
-        Nav.base = base
-    else
-        Nav.base, Nav.capturando = {}, true
-        task.spawn(function()
-            local ok, lista = pcall(Scan.coletar)
-            Nav.base = ok and conjunto(lista) or {}
-            Nav.capturando = false
-        end)
-    end
-end
-function Nav.parar()
-    Nav.modo = nil
-    Nav.opcoes = {}
-    for el, cs in pairs(Nav.ligados) do
-        for _, c in ipairs(cs) do pcall(function() c:Disconnect() end) end
-        Nav.ligados[el] = nil
-    end
-    pcall(UI.opcoes, {})
-end
-function Nav.reiniciarEtapas()
-    Nav.etapa = 0
-    pcall(UI.limparEtapas)
-end
-function Nav.registrar(r, origem, como)
-    Nav.etapa = Nav.etapa + 1
-    Nav.refTempo = os.clock()
-    Nav.ultimaVista = os.clock()
-    if origem == "manual" and cfg.aprender then
-        Nav.aprendidos[r.sig] = (Nav.aprendidos[r.sig] or 0) + 1
-    end
-    pcall(UI.etapa, Nav.etapa, r.label, origem, como)
-    log("ok", ("Etapa %d · %s · '%s'"):format(Nav.etapa, origem, r.label))
-end
--- observa cliques do usuário nas opções detectadas (conexões só enquanto a opção existe)
-function Nav.rastrear(lista)
-    local vivos = {}
-    for _, r in ipairs(lista) do
-        vivos[r.el] = true
-        if not Nav.ligados[r.el] then
-            local function clicou()
-                if Nav.pressionando then return end
-                Nav.registrar(r, "manual")
-            end
-            local c
-            if r.el:IsA("GuiButton") then
-                c = r.el.Activated:Connect(clicou)
-            else
-                c = r.el.InputBegan:Connect(function(i)
-                    if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then clicou() end
-                end)
-            end
-            Nav.ligados[r.el] = { c }
-        end
-    end
-    for el, cs in pairs(Nav.ligados) do
-        if not vivos[el] then
-            for _, c in ipairs(cs) do pcall(function() c:Disconnect() end) end
-            Nav.ligados[el] = nil
-        end
-    end
-end
-function Nav.ambiguo(itens)
-    local agora = os.clock()
-    if agora - Nav.avisoAmb < 8 then return end
-    Nav.avisoAmb = agora
-    local nomes = {}
-    for i, o in ipairs(itens) do
-        if i <= 4 then nomes[#nomes + 1] = o.r.label end
-    end
-    UI.status("várias opções — escolha você, eu aprendo com o clique", "warn")
-    log("warn", "Opções ambíguas: " .. table.concat(nomes, " / "))
-end
-function Nav.pressionar(r, motivo)
-    local agora = os.clock()
-    while #Nav.prensas > 0 and agora - Nav.prensas[1] > 60 do table.remove(Nav.prensas, 1) end
-    if #Nav.prensas >= LIMITE_POR_MIN then
-        Padrao.incompativel("limite de cliques por minuto atingido, pausado por segurança")
-        return
-    end
-    Nav.pressionando = true
-    task.spawn(function()
-        local ok, como = Press.executar(r)
-        Nav.prensas[#Nav.prensas + 1] = os.clock()
-        if ok then
-            Nav.falhas = 0
-            Nav.registrar(r, "auto", como)
-            UI.status(("cliquei em '%s' (%s)"):format(r.label, motivo), "ok")
-        else
-            Nav.falhas = Nav.falhas + 1
-            Nav.ignorados[r.sig] = os.clock() + 20
-            log("warn", ("Sem efeito em '%s' (%s)"):format(r.label, tostring(como)))
-            if Nav.falhas >= 4 then
-                Padrao.incompativel("as opções da tela não respondem aos cliques, a integração precisa de ajuste")
-            end
-        end
-        Nav.pressionando = false
-    end)
-end
-function Nav.agir(lista)
-    if Nav.pressionando then return end
-    local agora = os.clock()
-    local grupos, ordem = {}, {}
-    for _, r in ipairs(lista) do
-        local g = grupos[r.painel]
-        if not g then
-            g = { itens = {}, bloqueado = false }
-            grupos[r.painel] = g
-            ordem[#ordem + 1] = g
-        end
-        local c = Policy.classe(r)
-        if c == "proibido" then
-            g.bloqueado = true
-        elseif (Nav.ignorados[r.sig] or 0) < agora then
-            g.itens[#g.itens + 1] = { r = r, classe = c, lex = Policy.lex(r) }
-        end
-    end
-    local ctx = Nav.contexto()
-    for _, g in ipairs(ordem) do
-        if not g.bloqueado and #g.itens > 0 then
-            local alvo, motivo = Policy.escolher(g.itens, ctx)
-            if alvo then
-                Nav.pressionar(alvo.r, motivo)
-                return
-            end
-            if #g.itens > 1 then Nav.ambiguo(g.itens) end
-        end
-    end
-end
-function Nav.tick()
-    if Nav.capturando then return end
-    local lista = Scan.coletar()
-    if not Nav.modo then return end
-    Nav.ultimaLista = lista
-    local novas = {}
-    local incluir = Nav.modo == "observar" and cfg.incluirTudo
-    for _, r in ipairs(lista) do
-        if incluir or not Nav.base[r.el] then novas[#novas + 1] = r end
-    end
-    Nav.opcoes = novas
-    if #novas > 0 then Nav.ultimaVista = os.clock() end
-    pcall(UI.opcoes, novas)
-    Nav.rastrear(novas)
-    if Nav.modo == "agir" and cfg.autoUI then Nav.agir(novas) end
-end
+local btnFechar = botaoTopo("x", -16, true)
+local btnMin = botaoTopo("minus", -50)
 
-------------------------------------------------------------------
--- 4) MÉTODOS
-------------------------------------------------------------------
--- Método 2 · Padrão (automático) ----------------------------------
-Padrao.fase = "parado" -- parado | iniciando | rodando
-function Padrao.setOn(v)
-    if v == cfg.on then return end
-    if v and cfg.metodo ~= "padrao" then return end
-    cfg.on = v
-    if v then
-        Padrao.fase = "iniciando"
-        if not af.ativo then af.enviadas = 0 end
-        af.semMudar = 0
-        if cfg.autoUI then Nav.iniciar("agir") end
-        UI.chip("rodando")
-        UI.status(af.ativo and "continuando..." or "começando...", "info")
-    else
-        Padrao.fase = "parado"
-        Anim.stop()
-        Nav.parar()
-        UI.chip("parado")
-        UI.status(af.ativo and ("pausado em %d"):format(contagem()) or "parado", "info")
-    end
-    UI.sync()
-end
-function Padrao.incompativel(msg)
-    log("err", msg)
-    Padrao.setOn(false)
-    UI.chip("alerta")
-    UI.status("incompatível: " .. msg, "err")
-end
-function Padrao.passo()
-    local r = Remote.get()
-    if not r then
-        Padrao.incompativel("remote da atividade não encontrado, o jogo pode ter mudado")
-        return
-    end
-    if not af.ativo then
-        salvarMov()
-        if not fire(r, "Start", ATIV.nome) then
-            Padrao.incompativel("falha ao enviar o início da atividade")
-            return
-        end
-        af.ativo, af.conta, af.semMudar, af.ultReal = true, 0, 0, Cont.real()
-        Nav.refTempo = os.clock()
-        Padrao.fase = "rodando"
-        Anim.play()
-        UI.status("começando...", "info")
-        UI.sync()
-        return
-    end
-    if not af.track and cfg.anim then Anim.play() end
-    local m = meta()
-    if m > 0 and contagem() >= m then
-        Padrao.setOn(false)
-        UI.status(("parado em %d (meta atingida)"):format(contagem()), "ok")
-        return
-    end
-    if fire(r, "Add") then
-        af.enviadas, af.conta, af.semMudar = af.enviadas + 1, af.conta + 1, af.semMudar + 1
-    end
-    -- saúde: se o jogo tem contagem própria, ela precisa subir
-    local real = Cont.real()
-    if real then
-        if af.ultReal ~= real then
-            af.ultReal, af.semMudar = real, 0
-        elseif af.semMudar >= 18 then
-            Padrao.incompativel("o jogo parou de contar, o protocolo pode ter mudado")
-            return
-        end
-    end
-    if Nav.modo ~= "agir" then UI.status("polichinelos em andamento", "ok") end
-end
-
--- Método 1 · Por Chat (/jjs) --------------------------------------
-Chat.armado, Chat.desde, Chat.avisou, Chat.ultimaCmd, Chat.hooks = false, 0, false, 0, 0
-function Chat.armar(origem)
-    if cfg.metodo ~= "chat" then return end
-    if Chat.armado then Chat.desarmar() end
-    Chat.armado, Chat.desde, Chat.avisou = true, os.clock(), false
-    Nav.reiniciarEtapas()
-    local base = (os.clock() - Nav.snapshotT < 8) and Nav.snapshot or nil
-    Nav.iniciar("observar", base)
-    UI.chip("armado")
-    UI.status("armado, clique nas opções que aparecerem", "info")
-    log("ok", "Método por chat armado (" .. (origem or "/jjs") .. ")")
-    UI.sync()
-end
-function Chat.desarmar(msg, tipo)
-    if not Chat.armado and not msg then return end
-    Chat.armado = false
-    Nav.parar()
-    UI.chip("parado")
-    UI.status(msg or "aguardando /jjs", tipo or "info")
-    UI.sync()
-end
-function Chat.ver(texto)
-    if type(texto) ~= "string" then return end
-    local t = norm(texto)
-    if t ~= "/jjs" and t:sub(1, 5) ~= "/jjs " then return end
-    local agora = os.clock()
-    if agora - Chat.ultimaCmd < 1.2 then return end
-    Chat.ultimaCmd = agora
-    log("info", "Comando /jjs detectado no chat")
-    if cfg.metodo == "chat" then Chat.armar("/jjs") end
-end
-function Chat.ligar()
-    local n = 0
-    local function hook(f) if pcall(f) then n = n + 1 end end
-    hook(function() bind(plr.Chatted, function(m) Chat.ver(m) end) end)
-    if TextChatService then
-        hook(function()
-            bind(TextChatService.MessageReceived, function(msg)
-                local src = msg.TextSource
-                if src and src.UserId == plr.UserId then Chat.ver(msg.Text) end
-            end)
-        end)
-        hook(function() bind(TextChatService.SendingMessage, function(msg) Chat.ver(msg.Text) end) end)
-    end
-    Chat.hooks = n
-end
--- supervisor: avisa quando nada aparece, conclui o processo e expira
-function Chat.vigiar()
-    if not Chat.armado then return end
-    local agora = os.clock()
-    if Nav.etapa == 0 and #Nav.opcoes == 0 and agora - Chat.desde > 10 and not Chat.avisou then
-        Chat.avisou = true
-        UI.status("nenhuma opção detectada, o /jjs do jogo pode ter mudado", "warn")
-        log("warn", "Nenhuma opção nova apareceu 10 s após o /jjs. Veja 'Mostrar também o que já estava na tela' e a aba Sistema.")
-    end
-    if Nav.etapa > 0 and #Nav.opcoes == 0 and agora - Nav.ultimaVista > 6 then
-        Chat.desarmar(("concluído, %d etapa(s). Envie /jjs para outro ciclo"):format(Nav.etapa), "ok")
-    elseif Nav.etapa == 0 and #Nav.opcoes == 0 and agora - Chat.desde > 120 then
-        Chat.desarmar("tempo esgotado, envie /jjs novamente", "warn")
+local chip = make("Frame", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -86, 0.5, 0), Size = UDim2.fromOffset(0, 24),
+    AutomaticSize = Enum.AutomaticSize.X, BackgroundColor3 = cor.card, Parent = topo })
+round(chip, 12)
+local chipSt = borda(chip, cor.borda)
+make("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 11), Parent = chip })
+make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, VerticalAlignment = Enum.VerticalAlignment.Center, Padding = UDim.new(0, 7),
+    SortOrder = Enum.SortOrder.LayoutOrder, Parent = chip })
+local dotBox = make("Frame", { Size = UDim2.fromOffset(8, 8), BackgroundTransparency = 1, LayoutOrder = 1, Parent = chip })
+local dot = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(7, 7),
+    BackgroundColor3 = cor.mute, Parent = dotBox })
+round(dot, 4)
+local onda = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(7, 7),
+    BackgroundColor3 = cor.acc, BackgroundTransparency = 1, Parent = dotBox })
+round(onda, 10)
+local chipTxt = make("TextLabel", { BackgroundTransparency = 1, Size = UDim2.fromOffset(0, 24), AutomaticSize = Enum.AutomaticSize.X, Text = "PARADO",
+    TextColor3 = cor.dim, FontFace = bold, TextSize = 10, LayoutOrder = 2, Parent = chip })
+local ondaTw
+local function setChip(on)
+    tw(chip, { BackgroundColor3 = on and cor.accEsc or cor.card }, 0.25)
+    tw(chipSt, { Color = on and cor.acc or cor.borda }, 0.25)
+    tw(dot, { BackgroundColor3 = on and cor.acc or cor.mute }, 0.25)
+    tw(chipTxt, { TextColor3 = on and cor.texto or cor.dim }, 0.25)
+    chipTxt.Text = on and "RODANDO" or "PARADO"
+    if ondaTw then ondaTw:Cancel(); ondaTw = nil end
+    onda.Size, onda.BackgroundTransparency = UDim2.fromOffset(7, 7), 1
+    if on then
+        onda.BackgroundTransparency = 0.3
+        ondaTw = TweenService:Create(onda, TweenInfo.new(1.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out, -1),
+            { Size = UDim2.fromOffset(20, 20), BackgroundTransparency = 1 })
+        ondaTw:Play()
     end
 end
 
--- Seleção de método (independentes) -------------------------------
-function Metodo.set(id)
-    if id == cfg.metodo then return end
-    if cfg.on then Padrao.setOn(false) end
-    if Chat.armado then Chat.desarmar() end
-    cfg.metodo = id
-    UI.chip("parado")
-    UI.status(id == "chat" and "aguardando /jjs" or "pronto", "info")
-    UI.sync()
-    log("info", "Método selecionado: " .. (id == "chat" and "Por Chat" or "Padrão"))
+local paginas, navs = {}, {}
+local atual
+
+local function novaPagina(id, sub)
+    local sf = make("ScrollingFrame", { Position = UDim2.fromOffset(0, 60), Size = UDim2.new(1, 0, 1, -60), BackgroundTransparency = 1,
+        BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = cor.hover, CanvasSize = UDim2.new(),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y, Visible = false, Parent = conteudo })
+    make("UIPadding", { PaddingTop = UDim.new(0, 16), PaddingBottom = UDim.new(0, 16), PaddingLeft = UDim.new(0, 18),
+        PaddingRight = UDim.new(0, 18), Parent = sf })
+    make("UIListLayout", { Padding = UDim.new(0, 12), SortOrder = Enum.SortOrder.LayoutOrder, Parent = sf })
+    paginas[id] = { frame = sf, n = 0, cards = {}, sub = sub }
+    return paginas[id]
 end
 
--- Compatibilidade -------------------------------------------------
-Compat.remote = nil
-function Compat.verificar()
-    Compat.remote = Remote.get() ~= nil
-    UI.compat()
-    return Compat.remote
+local function card(pg, titulo, ic)
+    pg.n = pg.n + 1
+    local grupo = make("CanvasGroup", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+        LayoutOrder = pg.n, Parent = pg.frame })
+    make("UIPadding", { PaddingBottom = UDim.new(0, 1), Parent = grupo })
+    local sc = make("UIScale", { Parent = grupo })
+    local c = make("Frame", { Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+        BackgroundColor3 = cor.card, Parent = grupo })
+    round(c, 11)
+    local st = borda(c, cor.borda)
+    c.MouseEnter:Connect(function() tw(st, { Color = cor.hover }, 0.25) end)
+    c.MouseLeave:Connect(function() tw(st, { Color = cor.borda }, 0.35) end)
+    make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Parent = c })
+    local h = make("Frame", { Size = UDim2.new(1, 0, 0, 46), BackgroundTransparency = 1, LayoutOrder = 0, Parent = c })
+    local ib = make("Frame", { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 14, 0.5, 0), Size = UDim2.fromOffset(26, 26),
+        BackgroundColor3 = cor.accEsc, Parent = h })
+    round(ib, 7)
+    local i = icone(ib, ic, 14, cor.acc)
+    i.AnchorPoint = Vector2.new(0.5, 0.5)
+    i.Position = UDim2.fromScale(0.5, 0.5)
+    make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(50, 0), Size = UDim2.new(1, -60, 1, 0), Text = titulo,
+        TextColor3 = cor.texto, FontFace = bold, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, Parent = h })
+    make("Frame", { AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 14, 1, 0), Size = UDim2.new(1, -28, 0, 1), BackgroundColor3 = cor.linha,
+        BorderSizePixel = 0, Parent = h })
+    local corpo = make("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+        LayoutOrder = 1, Parent = c })
+    make("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 10), PaddingLeft = UDim.new(0, 14), PaddingRight = UDim.new(0, 14), Parent = corpo })
+    make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Parent = corpo })
+    pg.cards[#pg.cards + 1] = { g = grupo, sc = sc }
+    return { corpo = corpo, n = 0 }
 end
 
-------------------------------------------------------------------
--- 5) UI
-------------------------------------------------------------------
-local function construirUI()
-    local rgb = Color3.fromRGB
-    local branco = Color3.new(1, 1, 1)
-    local cor = {
-        bg = rgb(7, 12, 28), bg2 = rgb(13, 26, 60), side = rgb(9, 17, 38), side2 = rgb(14, 28, 64),
-        card = rgb(14, 27, 60), card2 = rgb(21, 41, 88), alt = rgb(23, 42, 88), hover = rgb(34, 62, 124),
-        borda = rgb(38, 66, 128), linha = rgb(27, 48, 98), texto = rgb(236, 244, 255), dim = rgb(152, 178, 224),
-        mute = rgb(96, 120, 170), acc = rgb(59, 130, 246), acc2 = rgb(56, 189, 248), deep = rgb(30, 78, 200),
-        off = rgb(25, 44, 90), ok = rgb(52, 211, 153), warn = rgb(251, 191, 36), err = rgb(248, 113, 113),
-    }
-    cor.accEsc = cor.acc:Lerp(cor.bg, 0.78)
-    local TIPO = { ok = cor.ok, warn = cor.warn, err = cor.err, info = cor.dim }
-    local FAM = "rbxasset://fonts/families/GothamSSm.json"
-    local bold = Font.new(FAM, Enum.FontWeight.Bold)
-    local med = Font.new(FAM, Enum.FontWeight.Medium)
-    local reg = Font.new(FAM, Enum.FontWeight.Regular)
-    local Q, BACK, SINE = Enum.EasingStyle.Quint, Enum.EasingStyle.Back, Enum.EasingStyle.Sine
-    local ESQ, DIR = Enum.TextXAlignment.Left, Enum.TextXAlignment.Right
-    local AY = Enum.AutomaticSize.Y
-
-    local function make(class, props)
-        local o = Instance.new(class)
-        for k, v in pairs(props) do
-            if k ~= "Parent" then o[k] = v end
-        end
-        o.Parent = props.Parent
-        return o
+local function linha(cd, titulo, desc, alto)
+    cd.n = cd.n + 1
+    local h = alto or (desc and 50 or 40)
+    local f = make("Frame", { Size = UDim2.new(1, 0, 0, h), BackgroundTransparency = 1, LayoutOrder = cd.n, Parent = cd.corpo })
+    if cd.n > 1 then
+        make("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = cor.linha, BorderSizePixel = 0, Parent = f })
     end
-    local function tw(o, props, t, estilo, dir)
-        local x = TweenService:Create(o, TweenInfo.new(t or 0.2, estilo or Q, dir or Enum.EasingDirection.Out), props)
-        x:Play()
-        return x
+    if titulo then
+        make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(0, desc and 9 or 0), Size = UDim2.new(0.55, 0, 0, desc and 18 or h),
+            Text = titulo, TextColor3 = cor.texto, FontFace = med, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, Parent = f })
     end
-    local function loop(o, props, t, estilo, volta)
-        local x = TweenService:Create(o, TweenInfo.new(t, estilo or Enum.EasingStyle.Linear, Enum.EasingDirection.InOut, -1, volta or false), props)
-        x:Play()
-        return x
-    end
-    local function round(o, r) return make("UICorner", { CornerRadius = UDim.new(0, r or 8), Parent = o }) end
-    local function borda(o, c, t)
-        return make("UIStroke", { Color = c or cor.borda, Thickness = t or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = o })
-    end
-    local function grad(pai, c0, c1, rot)
-        return make("UIGradient", { Color = ColorSequence.new(c0, c1), Rotation = rot or 90, Parent = pai })
-    end
-    local function brilho(pai, larg, forca)
-        return make("UIGradient", { Rotation = 20, Offset = Vector2.new(-1, 0), Transparency = NumberSequence.new({
-            NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5 - larg, 1), NumberSequenceKeypoint.new(0.5, forca or 0.6),
-            NumberSequenceKeypoint.new(0.5 + larg, 1), NumberSequenceKeypoint.new(1, 1) }), Parent = pai })
-    end
-    local function livre(o) pcall(function() o.Interactable = false end) end
-
-    -- ícones (atlas Lucide carregado em segundo plano; a UI funciona sem ele)
-    local atlas
-    local esperando = {}
-    local function setIcon(img, nome)
-        local e = atlas and atlas[nome]
-        if not e then return false end
-        img.Image = "rbxassetid://" .. tostring(e[1])
-        img.ImageRectSize = Vector2.new(e[2][1], e[2][2])
-        img.ImageRectOffset = Vector2.new(e[3][1], e[3][2])
-        return true
-    end
-    local function icone(pai, nome, tam, c)
-        local img = make("ImageLabel", { BackgroundTransparency = 1, Size = UDim2.fromOffset(tam, tam), ImageColor3 = c or cor.texto,
-            ScaleType = Enum.ScaleType.Fit, Parent = pai })
-        if not setIcon(img, nome) then esperando[#esperando + 1] = { img, nome } end
-        return img
-    end
-    task.spawn(function()
-        local ok, res = pcall(function()
-            return loadstring(game:HttpGet("https://raw.githubusercontent.com/SiriusSoftwareLtd/Rayfield/refs/heads/main/icons.lua"))()
-        end)
-        if not ok or type(res) ~= "table" then return end
-        atlas = res["48px"] or res["24px"] or res
-        CAP.icones = true
-        for _, p in ipairs(esperando) do
-            if p[1].Parent then setIcon(p[1], p[2]) end
-        end
-        esperando = {}
-        UI.compat()
-    end)
-
-    ------------------------------------------------------------ janela
-    gui = make("ScreenGui", { Name = "jjs_hub", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 999,
-        ZIndexBehavior = Enum.ZIndexBehavior.Sibling })
-    if not pcall(function() gui.Parent = (gethui and gethui()) or game:GetService("CoreGui") end) or not gui.Parent then
-        gui.Parent = plr:WaitForChild("PlayerGui")
-    end
-
-    local LARG, ALT, SIDE = 640, 430, 168
-    local raiz = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(LARG, ALT),
-        BackgroundTransparency = 1, Visible = false, Parent = gui })
-    local escala = make("UIScale", { Scale = 0.92, Parent = raiz })
-    local sombra = make("ImageLabel", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 6), Size = UDim2.new(1, 80, 1, 80),
-        BackgroundTransparency = 1, Image = "rbxassetid://6014261993", ImageColor3 = cor.acc, ImageTransparency = 1,
-        ScaleType = Enum.ScaleType.Slice, SliceCenter = Rect.new(49, 49, 450, 450), Parent = raiz })
-    local janela = make("CanvasGroup", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = cor.bg, BorderSizePixel = 0, GroupTransparency = 1, Parent = raiz })
-    round(janela, 16)
-    local fundo = make("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = branco, BorderSizePixel = 0, Parent = janela })
-    grad(fundo, cor.bg2, cor.bg, 125)
-
-    local jborda = make("Frame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ZIndex = 50, Parent = raiz })
-    round(jborda, 16)
-    livre(jborda)
-    local jbStroke = borda(jborda, branco, 1.5)
-    jbStroke.Transparency = 1
-    local jbG = make("UIGradient", { Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, cor.acc2), ColorSequenceKeypoint.new(0.35, cor.borda),
-        ColorSequenceKeypoint.new(0.65, cor.borda), ColorSequenceKeypoint.new(1, cor.acc2) }), Parent = jbStroke })
-    loop(jbG, { Rotation = 360 }, 9)
-
-    -- fio de luz no topo (shimmer)
-    local fio = make("Frame", { Size = UDim2.new(1, 0, 0, 2), BackgroundColor3 = branco, BorderSizePixel = 0, ZIndex = 10, Parent = janela })
-    local fioG = make("UIGradient", { Color = ColorSequence.new(cor.acc, cor.acc2), Transparency = NumberSequence.new({
-        NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, 0), NumberSequenceKeypoint.new(1, 1) }),
-        Offset = Vector2.new(-1, 0), Parent = fio })
-    loop(fioG, { Offset = Vector2.new(1, 0) }, 3.2, SINE)
-
-    local side = make("Frame", { Size = UDim2.new(0, SIDE, 1, 0), BackgroundColor3 = branco, BorderSizePixel = 0, BackgroundTransparency = 0.15, Parent = janela })
-    grad(side, cor.side2, cor.side, 90)
-    make("Frame", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), Size = UDim2.new(0, 1, 1, 0), BackgroundColor3 = cor.linha,
-        BorderSizePixel = 0, Parent = side })
-
-    local function logo(pai, tam, txtTam)
-        local box = make("Frame", { Size = UDim2.fromOffset(tam, tam), BackgroundColor3 = branco, Parent = pai })
-        round(box, math.floor(tam * 0.28))
-        local g = grad(box, cor.acc2, cor.deep, 45)
-        loop(g, { Rotation = 405 }, 7)
-        make("TextLabel", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Text = "JJ", TextColor3 = cor.texto, FontFace = bold,
-            TextSize = txtTam, Parent = box })
-        return box
-    end
-    local logoBox = logo(side, 34, 14)
-    logoBox.Position = UDim2.fromOffset(16, 18)
-    local logoSc = make("UIScale", { Parent = logoBox })
-    make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(60, 19), Size = UDim2.fromOffset(100, 16), Text = "JJs Hub",
-        TextColor3 = cor.texto, FontFace = bold, TextSize = 15, TextXAlignment = ESQ, Parent = side })
-    make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(60, 36), Size = UDim2.fromOffset(100, 14), Text = "Atividade física",
-        TextColor3 = cor.dim, FontFace = reg, TextSize = 11, TextXAlignment = ESQ, Parent = side })
-    logoBox.MouseEnter:Connect(function() tw(logoSc, { Scale = 1.08 }, 0.35, BACK) end)
-    logoBox.MouseLeave:Connect(function() tw(logoSc, { Scale = 1 }, 0.3) end)
-    make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(18, 72), Size = UDim2.fromOffset(120, 12), Text = "MENU",
-        TextColor3 = cor.mute, FontFace = bold, TextSize = 10, TextXAlignment = ESQ, Parent = side })
-
-    local navHL = make("Frame", { Position = UDim2.fromOffset(10, 90), Size = UDim2.new(1, -20, 0, 36), BackgroundColor3 = branco,
-        BackgroundTransparency = 0.7, Parent = side })
-    round(navHL, 10)
-    grad(navHL, cor.acc, cor.acc2, 0)
-    local navBar = make("Frame", { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0), Size = UDim2.fromOffset(3, 18),
-        BackgroundColor3 = cor.acc2, BorderSizePixel = 0, Parent = navHL })
-    round(navBar, 2)
-
-    local perfil = make("Frame", { AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 10, 1, -10), Size = UDim2.new(1, -20, 0, 48),
-        BackgroundColor3 = cor.card, Parent = side })
-    round(perfil, 11)
-    borda(perfil, cor.linha)
-    local pAv = make("ImageLabel", { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 8, 0.5, 0), Size = UDim2.fromOffset(32, 32),
-        BackgroundColor3 = cor.alt, Image = "", Parent = perfil })
-    round(pAv, 16)
-    task.spawn(function()
-        local ok, img = pcall(function()
-            return Players:GetUserThumbnailAsync(plr.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size48x48)
-        end)
-        if ok and img and pAv.Parent then pAv.Image = img end
-    end)
-    local online = make("Frame", { AnchorPoint = Vector2.new(1, 1), Position = UDim2.fromScale(1, 1), Size = UDim2.fromOffset(10, 10),
-        BackgroundColor3 = cor.acc2, Parent = pAv })
-    round(online, 5)
-    borda(online, cor.card, 2)
-    make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(48, 8), Size = UDim2.new(1, -54, 0, 16), Text = plr.DisplayName,
-        TextColor3 = cor.texto, FontFace = med, TextSize = 12, TextXAlignment = ESQ, TextTruncate = Enum.TextTruncate.AtEnd, Parent = perfil })
-    local perfilSub = make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(48, 25), Size = UDim2.new(1, -54, 0, 13),
-        Text = "Método: Padrão", TextColor3 = cor.dim, FontFace = reg, TextSize = 10, TextXAlignment = ESQ,
-        TextTruncate = Enum.TextTruncate.AtEnd, Parent = perfil })
-
-    local conteudo = make("Frame", { Position = UDim2.fromOffset(SIDE, 0), Size = UDim2.new(1, -SIDE, 1, 0), BackgroundTransparency = 1,
-        ClipsDescendants = true, Parent = janela })
-    local topo = make("Frame", { Size = UDim2.new(1, 0, 0, 60), BackgroundTransparency = 1, Parent = conteudo })
-    make("Frame", { AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = cor.linha,
-        BorderSizePixel = 0, Parent = topo })
-    local topoIcBox = make("Frame", { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 18, 0.5, 0), Size = UDim2.fromOffset(32, 32),
-        BackgroundColor3 = branco, Parent = topo })
-    round(topoIcBox, 10)
-    grad(topoIcBox, cor.deep, cor.acc2, 45)
-    local topoIc = icone(topoIcBox, "activity", 16, cor.texto)
-    topoIc.AnchorPoint = Vector2.new(0.5, 0.5)
-    topoIc.Position = UDim2.fromScale(0.5, 0.5)
-    local topoTxt = make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(60, 13), Size = UDim2.new(1, -230, 0, 18),
-        Text = "Método", TextColor3 = cor.texto, FontFace = bold, TextSize = 16, TextXAlignment = ESQ, Parent = topo })
-    local topoSub = make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(60, 32), Size = UDim2.new(1, -230, 0, 14),
-        Text = "", TextColor3 = cor.dim, FontFace = reg, TextSize = 11, TextXAlignment = ESQ, Parent = topo })
-
-    local function botaoTopo(nome, x, perigo)
-        local b = make("TextButton", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, x, 0.5, 0), Size = UDim2.fromOffset(28, 28),
-            BackgroundColor3 = cor.card, Text = "", AutoButtonColor = false, Parent = topo })
-        round(b, 9)
-        local st = borda(b, cor.borda)
-        local i = icone(b, nome, 14, cor.dim)
-        i.AnchorPoint = Vector2.new(0.5, 0.5)
-        i.Position = UDim2.fromScale(0.5, 0.5)
-        b.MouseEnter:Connect(function()
-            tw(b, { BackgroundColor3 = perigo and cor.err:Lerp(cor.bg, 0.7) or cor.hover }, 0.15)
-            tw(st, { Color = perigo and cor.err or cor.acc }, 0.15)
-            tw(i, { ImageColor3 = cor.texto, Rotation = perigo and 90 or 0 }, 0.3)
-        end)
-        b.MouseLeave:Connect(function()
-            tw(b, { BackgroundColor3 = cor.card }, 0.2)
-            tw(st, { Color = cor.borda }, 0.2)
-            tw(i, { ImageColor3 = cor.dim, Rotation = 0 }, 0.3)
-        end)
-        return b
-    end
-    local btnFechar = botaoTopo("x", -16, true)
-    local btnMin = botaoTopo("minus", -50)
-
-    -- chip de estado
-    local chip = make("Frame", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -86, 0.5, 0), Size = UDim2.fromOffset(0, 24),
-        AutomaticSize = Enum.AutomaticSize.X, BackgroundColor3 = cor.card, Parent = topo })
-    round(chip, 12)
-    local chipSt = borda(chip, cor.borda)
-    make("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 11), Parent = chip })
-    make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, VerticalAlignment = Enum.VerticalAlignment.Center,
-        Padding = UDim.new(0, 7), SortOrder = Enum.SortOrder.LayoutOrder, Parent = chip })
-    local dotBox = make("Frame", { Size = UDim2.fromOffset(8, 8), BackgroundTransparency = 1, LayoutOrder = 1, Parent = chip })
-    local dot = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(7, 7),
-        BackgroundColor3 = cor.mute, Parent = dotBox })
-    round(dot, 4)
-    local onda = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(7, 7),
-        BackgroundColor3 = cor.acc, BackgroundTransparency = 1, Parent = dotBox })
-    round(onda, 10)
-    local chipTxt = make("TextLabel", { BackgroundTransparency = 1, Size = UDim2.fromOffset(0, 24), AutomaticSize = Enum.AutomaticSize.X,
-        Text = "PARADO", TextColor3 = cor.dim, FontFace = bold, TextSize = 10, LayoutOrder = 2, Parent = chip })
-    local CHIP = {
-        parado = { "PARADO", cor.mute, false },
-        rodando = { "RODANDO", cor.acc, true },
-        armado = { "ARMADO", cor.acc2, true },
-        alerta = { "ALERTA", cor.warn, false },
-    }
-    local ondaTw
-    local function setChip(estado)
-        local d = CHIP[estado] or CHIP.parado
-        local c, on = d[2], d[3]
-        local ativo = estado ~= "parado"
-        tw(chip, { BackgroundColor3 = ativo and c:Lerp(cor.bg, 0.8) or cor.card }, 0.25)
-        tw(chipSt, { Color = ativo and c or cor.borda }, 0.25)
-        tw(dot, { BackgroundColor3 = c }, 0.25)
-        tw(chipTxt, { TextColor3 = ativo and cor.texto or cor.dim }, 0.25)
-        chipTxt.Text = d[1]
-        onda.BackgroundColor3 = c
-        if ondaTw then ondaTw:Cancel(); ondaTw = nil end
-        onda.Size, onda.BackgroundTransparency = UDim2.fromOffset(7, 7), 1
-        if on then
-            onda.BackgroundTransparency = 0.3
-            ondaTw = TweenService:Create(onda, TweenInfo.new(1.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out, -1),
-                { Size = UDim2.fromOffset(20, 20), BackgroundTransparency = 1 })
-            ondaTw:Play()
-        end
-    end
-
-    ------------------------------------------------------------ páginas e cartões
-    local paginas, navs = {}, {}
-    local atual
-
-    local function novaPagina(id, sub)
-        local sf = make("ScrollingFrame", { Position = UDim2.fromOffset(0, 60), Size = UDim2.new(1, 0, 1, -60), BackgroundTransparency = 1,
-            BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = cor.hover, CanvasSize = UDim2.new(),
-            AutomaticCanvasSize = Enum.AutomaticSize.Y, Visible = false, Parent = conteudo })
-        make("UIPadding", { PaddingTop = UDim.new(0, 16), PaddingBottom = UDim.new(0, 16), PaddingLeft = UDim.new(0, 18),
-            PaddingRight = UDim.new(0, 18), Parent = sf })
-        make("UIListLayout", { Padding = UDim.new(0, 12), SortOrder = Enum.SortOrder.LayoutOrder, Parent = sf })
-        paginas[id] = { frame = sf, n = 0, cards = {}, sub = sub }
-        return paginas[id]
-    end
-
-    local function card(pg, titulo, ic)
-        pg.n = pg.n + 1
-        local grupo = make("CanvasGroup", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = AY, BackgroundTransparency = 1, LayoutOrder = pg.n, Parent = pg.frame })
-        make("UIPadding", { PaddingBottom = UDim.new(0, 1), Parent = grupo })
-        local sc = make("UIScale", { Parent = grupo })
-        local c = make("Frame", { Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 0, 0), AutomaticSize = AY,
-            BackgroundColor3 = branco, Parent = grupo })
-        round(c, 12)
-        grad(c, cor.card2, cor.card, 100)
-        local st = borda(c, cor.borda)
-        c.MouseEnter:Connect(function() tw(st, { Color = cor.hover }, 0.25) end)
-        c.MouseLeave:Connect(function() tw(st, { Color = cor.borda }, 0.35) end)
-        make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Parent = c })
-        local h = make("Frame", { Size = UDim2.new(1, 0, 0, 46), BackgroundTransparency = 1, LayoutOrder = 0, Parent = c })
-        local ib = make("Frame", { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 14, 0.5, 0), Size = UDim2.fromOffset(26, 26),
-            BackgroundColor3 = branco, Parent = h })
-        round(ib, 8)
-        grad(ib, cor.deep, cor.acc2, 45)
-        local i = icone(ib, ic, 14, cor.texto)
-        i.AnchorPoint = Vector2.new(0.5, 0.5)
-        i.Position = UDim2.fromScale(0.5, 0.5)
-        make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(50, 0), Size = UDim2.new(1, -60, 1, 0), Text = titulo,
-            TextColor3 = cor.texto, FontFace = bold, TextSize = 13, TextXAlignment = ESQ, Parent = h })
-        make("Frame", { AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 14, 1, 0), Size = UDim2.new(1, -28, 0, 1), BackgroundColor3 = cor.linha,
-            BorderSizePixel = 0, Parent = h })
-        local corpo = make("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = AY, BackgroundTransparency = 1, LayoutOrder = 1, Parent = c })
-        make("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 10), PaddingLeft = UDim.new(0, 14), PaddingRight = UDim.new(0, 14), Parent = corpo })
-        make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Parent = corpo })
-        pg.cards[#pg.cards + 1] = { g = grupo, sc = sc }
-        return { corpo = corpo, n = 0, grupo = grupo }
-    end
-
-    local function linha(cd, titulo, desc, alto)
-        cd.n = cd.n + 1
-        local h = alto or (desc and 50 or 40)
-        local f = make("Frame", { Size = UDim2.new(1, 0, 0, h), BackgroundTransparency = 1, LayoutOrder = cd.n, Parent = cd.corpo })
-        if cd.n > 1 then
-            make("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = cor.linha, BorderSizePixel = 0, Parent = f })
-        end
-        if titulo then
-            make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(0, desc and 9 or 0), Size = UDim2.new(0.55, 0, 0, desc and 18 or h),
-                Text = titulo, TextColor3 = cor.texto, FontFace = med, TextSize = 13, TextXAlignment = ESQ, Parent = f })
-        end
-        if desc then
-            make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 28), Size = UDim2.new(0.62, 0, 0, 14), Text = desc,
-                TextColor3 = cor.dim, FontFace = reg, TextSize = 11, TextXAlignment = ESQ, TextTruncate = Enum.TextTruncate.AtEnd, Parent = f })
-        end
-        return f
-    end
-
-    local function toggle(cd, titulo, desc, chave, cb)
-        local f = linha(cd, titulo, desc)
-        local trilho = make("TextButton", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(40, 22),
-            BackgroundColor3 = cor.off, Text = "", AutoButtonColor = false, Parent = f })
-        round(trilho, 11)
-        grad(trilho, branco, rgb(160, 220, 255), 0)
-        local tst = borda(trilho, cor.borda)
-        local bola = make("Frame", { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 4, 0.5, 0), Size = UDim2.fromOffset(14, 14),
-            BackgroundColor3 = cor.dim, Parent = trilho })
-        round(bola, 7)
-        local t = {}
-        function t:Set(v, quieto)
-            cfg[chave] = v
-            tw(trilho, { BackgroundColor3 = v and cor.acc or cor.off }, 0.25)
-            tw(tst, { Color = v and cor.acc2 or cor.borda }, 0.25)
-            tw(bola, { AnchorPoint = Vector2.new(v and 1 or 0, 0.5), Position = v and UDim2.new(1, -4, 0.5, 0) or UDim2.new(0, 4, 0.5, 0),
-                Size = UDim2.fromOffset(14, 14), BackgroundColor3 = v and cor.texto or cor.dim }, 0.35, BACK)
-            if not quieto and cb then cb(v) end
-        end
-        trilho.MouseButton1Down:Connect(function() tw(bola, { Size = UDim2.fromOffset(19, 14) }, 0.12) end)
-        trilho.MouseLeave:Connect(function() tw(bola, { Size = UDim2.fromOffset(14, 14) }, 0.2) end)
-        trilho.MouseButton1Click:Connect(function() t:Set(not cfg[chave]) end)
-        t:Set(cfg[chave], true)
-        return t
-    end
-
-    local function caixa(cd, titulo, desc, chave, ph, mn, mx, cb)
-        local f = linha(cd, titulo, desc)
-        local b = make("TextBox", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(92, 28),
-            BackgroundColor3 = cor.alt, Text = tostring(cfg[chave]), PlaceholderText = ph, PlaceholderColor3 = cor.mute, TextColor3 = cor.texto,
-            FontFace = med, TextSize = 12, ClearTextOnFocus = false, Parent = f })
-        round(b, 9)
-        local st = borda(b)
-        local sc = make("UIScale", { Parent = b })
-        b.Focused:Connect(function() tw(st, { Color = cor.acc2 }, 0.15); tw(sc, { Scale = 1.04 }, 0.3, BACK) end)
-        b.FocusLost:Connect(function()
-            tw(st, { Color = cor.borda }, 0.25)
-            tw(sc, { Scale = 1 }, 0.25)
-            local v = tonumber((b.Text:gsub(",", ".")))
-            if not v then
-                b.Text = tostring(cfg[chave])
-                local x = b.Position
-                tw(b, { Position = x + UDim2.fromOffset(5, 0) }, 0.05)
-                task.delay(0.05, function() tw(b, { Position = x }, 0.4, Enum.EasingStyle.Elastic) end)
-                return
-            end
-            v = math.clamp(v, mn, mx)
-            cfg[chave] = v
-            b.Text = tostring(v)
-            if cb then cb(v) end
-        end)
-    end
-
-    local statusLabels = {}
-    local function valor(cd, titulo, ehStatus)
-        local f = linha(cd, titulo)
-        local l = make("TextLabel", { AnchorPoint = Vector2.new(1, 0), BackgroundTransparency = 1, Position = UDim2.fromScale(1, 0), Size = UDim2.new(0.68, 0, 1, 0),
-            Text = "-", TextColor3 = cor.dim, FontFace = med, TextSize = 12, TextXAlignment = DIR, TextWrapped = true,
+    if desc then
+        make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 28), Size = UDim2.new(0.62, 0, 0, 14), Text = desc,
+            TextColor3 = cor.dim, FontFace = reg, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
             TextTruncate = Enum.TextTruncate.AtEnd, Parent = f })
-        if ehStatus then statusLabels[#statusLabels + 1] = l end
-        return l
     end
-
-    local function textoLivre(cd, texto)
-        cd.n = cd.n + 1
-        local f = make("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = AY, BackgroundTransparency = 1, LayoutOrder = cd.n, Parent = cd.corpo })
-        make("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 6), Parent = f })
-        return make("TextLabel", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = AY, BackgroundTransparency = 1, Text = texto, TextWrapped = true,
-            TextColor3 = cor.dim, FontFace = reg, TextSize = 12, TextXAlignment = ESQ, TextYAlignment = Enum.TextYAlignment.Top, Parent = f })
-    end
-
-    local function contador(pai, inicial)
-        local nv = make("NumberValue", { Value = inicial or 0, Parent = pai })
-        nv.Changed:Connect(function(v) pai.Text = tostring(math.floor(v + 0.5)) end)
-        pai.Text = tostring(inicial or 0)
-        local alvo = inicial or 0
-        return function(n)
-            if n == alvo then return end
-            local subiu = n > alvo
-            alvo = n
-            tw(nv, { Value = n }, 0.45, Enum.EasingStyle.Quad)
-            if subiu then
-                local s = pai:FindFirstChildOfClass("UIScale") or make("UIScale", { Parent = pai })
-                s.Scale = 1.12
-                tw(s, { Scale = 1 }, 0.4, BACK)
-            end
-        end
-    end
-
-    local function tiles(cd, itens)
-        local f = linha(cd, nil, nil, 78)
-        local out, N, gap = {}, #itens, 8
-        local tot = gap * (N - 1)
-        for i, t in ipairs(itens) do
-            local x = make("Frame", { Position = UDim2.new((i - 1) / N, (i - 1) * (gap - tot / N), 0, 10), Size = UDim2.new(1 / N, -tot / N, 0, 58),
-                BackgroundColor3 = cor.alt, Parent = f })
-            round(x, 10)
-            borda(x, cor.linha)
-            local ic = icone(x, t[2], 13, cor.acc2)
-            ic.Position = UDim2.fromOffset(11, 10)
-            make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(30, 8), Size = UDim2.new(1, -36, 0, 16), Text = t[1],
-                TextColor3 = cor.dim, FontFace = med, TextSize = 11, TextXAlignment = ESQ, Parent = x })
-            local n = make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(11, 26), Size = UDim2.new(1, -22, 0, 26), Text = "0",
-                TextColor3 = cor.texto, FontFace = bold, TextSize = 22, TextXAlignment = ESQ, Parent = x })
-            out[i] = contador(n, 0)
-        end
-        return table.unpack(out)
-    end
-
-    local function barra(cd, titulo)
-        local f = linha(cd, titulo, nil, 52)
-        f:FindFirstChildOfClass("TextLabel").Size = UDim2.new(0.5, 0, 0, 34)
-        local t = make("TextLabel", { AnchorPoint = Vector2.new(1, 0), BackgroundTransparency = 1, Position = UDim2.new(1, 0, 0, 0), Size = UDim2.new(0.5, 0, 0, 34),
-            Text = "sem meta", TextColor3 = cor.dim, FontFace = med, TextSize = 12, TextXAlignment = DIR, Parent = f })
-        local trilho = make("Frame", { Position = UDim2.fromOffset(0, 34), Size = UDim2.new(1, 0, 0, 8), BackgroundColor3 = cor.off, Parent = f })
-        round(trilho, 4)
-        local enche = make("Frame", { Size = UDim2.fromScale(0, 1), BackgroundColor3 = branco, ClipsDescendants = true, Parent = trilho })
-        round(enche, 4)
-        local eg = grad(enche, cor.deep, cor.acc2, 0)
-        local luz = make("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = branco, Parent = enche })
-        round(luz, 4)
-        loop(brilho(luz, 0.12, 0.6), { Offset = Vector2.new(1, 0) }, 1.6, SINE)
-        local ultimo = -1
-        return function(frac, texto)
-            frac = math.clamp(frac, 0, 1)
-            if frac ~= ultimo then
-                ultimo = frac
-                tw(enche, { Size = UDim2.fromScale(frac, 1) }, 0.5)
-            end
-            t.Text = texto
-        end
-    end
-
-    -- botão com estados: idle · ativo · carregando · desativado
-    local function botaoP(cd, titulo, ic, cb)
-        local f = linha(cd, nil, nil, 54)
-        local b = make("TextButton", { Position = UDim2.fromOffset(0, 8), Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = branco, Text = "",
-            AutoButtonColor = false, ClipsDescendants = true, Parent = f })
-        round(b, 10)
-        grad(b, cor.alt, cor.hover, 0)
-        local on = make("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = branco, BackgroundTransparency = 1, Parent = b })
-        round(on, 10)
-        grad(on, cor.deep, cor.acc2, 0)
-        local luz = make("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = branco, Visible = false, Parent = on })
-        round(luz, 10)
-        local lg = brilho(luz, 0.16, 0.72)
-        local st = borda(b)
-        local sc = make("UIScale", { Parent = b })
-        local i = icone(b, ic, 15, cor.dim)
-        i.AnchorPoint = Vector2.new(0, 0.5)
-        i.Position = UDim2.new(0, 14, 0.5, 0)
-        local l = make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(40, 0), Size = UDim2.new(1, -74, 1, 0), Text = titulo,
-            TextColor3 = cor.texto, FontFace = med, TextSize = 13, TextXAlignment = ESQ, TextTruncate = Enum.TextTruncate.AtEnd, Parent = b })
-        local spin = make("Frame", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.fromOffset(16, 16),
-            BackgroundTransparency = 1, Visible = false, Parent = b })
-        round(spin, 8)
-        local spSt = borda(spin, branco, 2)
-        local spG = make("UIGradient", { Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0), NumberSequenceKeypoint.new(0.55, 0.2),
-            NumberSequenceKeypoint.new(0.6, 1), NumberSequenceKeypoint.new(1, 1) }), Parent = spSt })
-        local obj = { estado = "idle" }
-        local shimTw, spinTw
-        function obj:Set(estado, texto)
-            self.estado = estado
-            local ativo, carga, off = estado == "ativo", estado == "carregando", estado == "desativado"
-            tw(on, { BackgroundTransparency = ativo and 0 or (carga and 0.55 or 1) }, 0.3)
-            tw(l, { TextColor3 = off and cor.mute or cor.texto }, 0.25)
-            tw(i, { ImageColor3 = (ativo or carga) and cor.texto or (off and cor.mute or cor.dim) }, 0.25)
-            tw(st, { Color = ativo and cor.acc2 or cor.borda }, 0.25)
-            l.Text = texto or titulo
-            b.Active = not off
-            spin.Visible = carga
-            if ativo and not shimTw then
-                luz.Visible = true
-                lg.Offset = Vector2.new(-1, 0)
-                shimTw = loop(lg, { Offset = Vector2.new(1, 0) }, 1.9, SINE)
-            elseif not ativo and shimTw then
-                shimTw:Cancel()
-                shimTw = nil
-                luz.Visible = false
-            end
-            if carga and not spinTw then
-                spinTw = loop(spG, { Rotation = 360 }, 0.85)
-            elseif not carga and spinTw then
-                spinTw:Cancel()
-                spinTw = nil
-            end
-        end
-        b.MouseEnter:Connect(function()
-            if obj.estado == "idle" then tw(st, { Color = cor.acc }, 0.2); tw(i, { ImageColor3 = cor.acc2 }, 0.2) end
-        end)
-        b.MouseLeave:Connect(function()
-            if obj.estado == "idle" then tw(st, { Color = cor.borda }, 0.25); tw(i, { ImageColor3 = cor.dim }, 0.25) end
-        end)
-        b.MouseButton1Down:Connect(function(x)
-            if obj.estado == "desativado" or obj.estado == "carregando" then return end
-            tw(sc, { Scale = 0.97 }, 0.08)
-            local r = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(x - b.AbsolutePosition.X, 19), Size = UDim2.fromOffset(0, 0),
-                BackgroundColor3 = cor.acc2, BackgroundTransparency = 0.6, Parent = b })
-            round(r, 200)
-            local d = b.AbsoluteSize.X * 2.2
-            tw(r, { Size = UDim2.fromOffset(d, d), BackgroundTransparency = 1 }, 0.6, Enum.EasingStyle.Quad)
-            task.delay(0.62, function() r:Destroy() end)
-        end)
-        b.MouseButton1Up:Connect(function() tw(sc, { Scale = 1 }, 0.4, BACK) end)
-        b.MouseButton1Click:Connect(function()
-            if obj.estado == "desativado" or obj.estado == "carregando" then return end
-            if cb then cb(obj) end
-        end)
-        return obj
-    end
-
-    -- lista animada (etapas / registro)
-    local function lista(cd, max, vazioTxt, inverso)
-        cd.n = cd.n + 1
-        local f = make("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = AY, BackgroundTransparency = 1, LayoutOrder = cd.n, Parent = cd.corpo })
-        make("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 4), Parent = f })
-        make("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder, Parent = f })
-        local vazio = make("TextLabel", { Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1, Text = vazioTxt, TextColor3 = cor.mute,
-            FontFace = reg, TextSize = 11, TextXAlignment = ESQ, LayoutOrder = 0, Parent = f })
-        local L, itens, seq = {}, {}, 0
-        function L.push(titulo, sub, tint, numero)
-            seq = seq + 1
-            vazio.Visible = false
-            local it = make("Frame", { Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = cor.alt, BackgroundTransparency = 1,
-                LayoutOrder = inverso and -seq or seq, Parent = f })
-            round(it, 8)
-            local mk = make("TextLabel", { Position = UDim2.fromOffset(8, 0), Size = UDim2.fromOffset(20, 28), BackgroundTransparency = 1,
-                Text = numero and tostring(numero) or "•", TextColor3 = tint or cor.acc2, FontFace = bold, TextSize = 12, TextTransparency = 1, Parent = it })
-            local tl = make("TextLabel", { Position = UDim2.fromOffset(32, 0), Size = UDim2.new(1, -112, 1, 0), BackgroundTransparency = 1, Text = titulo,
-                TextColor3 = cor.texto, FontFace = med, TextSize = 12, TextXAlignment = ESQ, TextTruncate = Enum.TextTruncate.AtEnd,
-                TextTransparency = 1, Parent = it })
-            local sl = make("TextLabel", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 0), Size = UDim2.fromOffset(74, 28),
-                BackgroundTransparency = 1, Text = sub or "", TextColor3 = cor.mute, FontFace = reg, TextSize = 10, TextXAlignment = DIR,
-                TextTruncate = Enum.TextTruncate.AtEnd, TextTransparency = 1, Parent = it })
-            tw(it, { BackgroundTransparency = 0.5 }, 0.3)
-            for _, x in ipairs({ mk, tl, sl }) do tw(x, { TextTransparency = 0 }, 0.35) end
-            itens[#itens + 1] = it
-            while #itens > max do table.remove(itens, 1):Destroy() end
-        end
-        function L.limpar()
-            for _, it in ipairs(itens) do it:Destroy() end
-            itens = {}
-            vazio.Visible = true
-        end
-        return L
-    end
-
-    local function nav(id, titulo, ic, y)
-        local b = make("TextButton", { Position = UDim2.fromOffset(10, y), Size = UDim2.new(1, -20, 0, 36), BackgroundTransparency = 1, Text = "",
-            AutoButtonColor = false, ZIndex = 2, Parent = side })
-        local i = icone(b, ic, 16, cor.dim)
-        i.AnchorPoint = Vector2.new(0, 0.5)
-        i.Position = UDim2.new(0, 14, 0.5, 0)
-        i.ZIndex = 2
-        local l = make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(40, 0), Size = UDim2.new(1, -44, 1, 0), Text = titulo,
-            TextColor3 = cor.dim, FontFace = med, TextSize = 13, TextXAlignment = ESQ, ZIndex = 2, Parent = b })
-        navs[id] = { b = b, i = i, l = l, y = y, titulo = titulo, ic = ic }
-        b.MouseEnter:Connect(function()
-            if atual ~= id then tw(l, { TextColor3 = cor.texto, Position = UDim2.fromOffset(43, 0) }, 0.2) end
-        end)
-        b.MouseLeave:Connect(function()
-            if atual ~= id then tw(l, { TextColor3 = cor.dim, Position = UDim2.fromOffset(40, 0) }, 0.25) end
-        end)
-    end
-
-    local function entrarCards(pg)
-        for i, c in ipairs(pg.cards) do
-            c.g.GroupTransparency = 1
-            c.sc.Scale = 0.96
-            task.delay(0.06 * (i - 1), function()
-                tw(c.g, { GroupTransparency = 0 }, 0.35)
-                tw(c.sc, { Scale = 1 }, 0.5, BACK)
-            end)
-        end
-    end
-
-    local function irPara(id)
-        if atual == id then return end
-        local antes = atual and paginas[atual]
-        atual = id
-        local n = navs[id]
-        tw(navHL, { Position = UDim2.fromOffset(10, n.y) }, 0.4)
-        navBar.Size = UDim2.fromOffset(3, 30)
-        tw(navBar, { Size = UDim2.fromOffset(3, 18) }, 0.5, BACK)
-        for k, v in pairs(navs) do
-            tw(v.l, { TextColor3 = k == id and cor.texto or cor.dim, Position = UDim2.fromOffset(40, 0) }, 0.2)
-            tw(v.i, { ImageColor3 = k == id and cor.acc2 or cor.dim }, 0.2)
-        end
-        topoTxt.Text = n.titulo
-        topoSub.Text = paginas[id].sub or ""
-        topoTxt.TextTransparency, topoSub.TextTransparency = 1, 1
-        topoTxt.Position, topoSub.Position = UDim2.fromOffset(70, 13), UDim2.fromOffset(70, 32)
-        tw(topoTxt, { TextTransparency = 0, Position = UDim2.fromOffset(60, 13) }, 0.35)
-        task.delay(0.05, function() tw(topoSub, { TextTransparency = 0, Position = UDim2.fromOffset(60, 32) }, 0.35) end)
-        setIcon(topoIc, n.ic)
-        topoIc.Rotation = -30
-        topoIc.Size = UDim2.fromOffset(8, 8)
-        tw(topoIc, { Rotation = 0, Size = UDim2.fromOffset(16, 16) }, 0.5, BACK)
-        if antes then antes.frame.Visible = false end
-        local p = paginas[id]
-        p.frame.Visible = true
-        p.frame.CanvasPosition = Vector2.zero
-        entrarCards(p)
-    end
-
-    ------------------------------------------------------------ página: MÉTODO
-    local pgMetodo = novaPagina("metodo", "escolha como o script age")
-    local pgProg = novaPagina("progresso", "contagem e status")
-    local pgSis = novaPagina("sistema", "compatibilidade e registro")
-
-    -- título da seção, com a seta "^" pulsando
-    do
-        pgMetodo.n = pgMetodo.n + 1
-        local f = make("CanvasGroup", { Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1, LayoutOrder = pgMetodo.n, Parent = pgMetodo.frame })
-        local sc = make("UIScale", { Parent = f })
-        make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, VerticalAlignment = Enum.VerticalAlignment.Center,
-            Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder, Parent = f })
-        make("TextLabel", { Size = UDim2.new(0, 0, 1, 0), AutomaticSize = Enum.AutomaticSize.X, BackgroundTransparency = 1, Text = "Escolha o método do JJs:",
-            TextColor3 = cor.texto, FontFace = bold, TextSize = 14, TextXAlignment = ESQ, LayoutOrder = 1, Parent = f })
-        local seta = make("TextLabel", { Size = UDim2.new(0, 0, 1, 0), AutomaticSize = Enum.AutomaticSize.X, BackgroundTransparency = 1, Text = "^",
-            TextColor3 = cor.acc, FontFace = bold, TextSize = 16, LayoutOrder = 2, Parent = f })
-        loop(seta, { TextColor3 = cor.acc2 }, 1.1, SINE, true)
-        pgMetodo.cards[#pgMetodo.cards + 1] = { g = f, sc = sc }
-    end
-
-    local metodos = {}
-    local function metodoCard(id, num, titulo, desc, ic)
-        local pg = pgMetodo
-        pg.n = pg.n + 1
-        local g = make("CanvasGroup", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = AY, BackgroundTransparency = 1, LayoutOrder = pg.n, Parent = pg.frame })
-        make("UIPadding", { PaddingBottom = UDim.new(0, 1), Parent = g })
-        local sc = make("UIScale", { Parent = g })
-        local b = make("TextButton", { Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 0, 0), AutomaticSize = AY, BackgroundColor3 = branco,
-            Text = "", AutoButtonColor = false, Parent = g })
-        round(b, 12)
-        grad(b, cor.card2, cor.card, 110)
-        local st = borda(b, cor.borda)
-        make("UIPadding", { PaddingTop = UDim.new(0, 12), PaddingBottom = UDim.new(0, 13), PaddingLeft = UDim.new(0, 14), PaddingRight = UDim.new(0, 14), Parent = b })
-        make("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder, Parent = b })
-        local h = make("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, LayoutOrder = 1, Parent = b })
-        local ib = make("Frame", { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0), Size = UDim2.fromOffset(30, 30), BackgroundColor3 = branco, Parent = h })
-        round(ib, 9)
-        grad(ib, cor.deep, cor.acc2, 45)
-        local i = icone(ib, ic, 15, cor.texto)
-        i.AnchorPoint = Vector2.new(0.5, 0.5)
-        i.Position = UDim2.fromScale(0.5, 0.5)
-        make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(42, 0), Size = UDim2.new(1, -80, 0, 12), Text = num,
-            TextColor3 = cor.acc2, FontFace = bold, TextSize = 10, TextXAlignment = ESQ, Parent = h })
-        make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(42, 13), Size = UDim2.new(1, -80, 0, 20), Text = titulo,
-            TextColor3 = cor.texto, FontFace = bold, TextSize = 14, TextXAlignment = ESQ, Parent = h })
-        local radio = make("Frame", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(20, 20), BackgroundTransparency = 1, Parent = h })
-        round(radio, 10)
-        local rst = borda(radio, cor.mute, 1.5)
-        local miolo = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(0, 0),
-            BackgroundColor3 = branco, Parent = radio })
-        round(miolo, 6)
-        grad(miolo, cor.acc, cor.acc2, 45)
-        make("TextLabel", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = AY, BackgroundTransparency = 1, Text = desc, TextWrapped = true, TextColor3 = cor.dim,
-            FontFace = reg, TextSize = 12, TextXAlignment = ESQ, TextYAlignment = Enum.TextYAlignment.Top, LayoutOrder = 2, Parent = b })
-        -- aro de seleção com gradiente
-        local sel = make("Frame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Parent = b })
-        round(sel, 12)
-        livre(sel)
-        local selSt = borda(sel, branco, 1.5)
-        selSt.Transparency = 1
-        local selG = make("UIGradient", { Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, cor.acc2), ColorSequenceKeypoint.new(0.5, cor.acc),
-            ColorSequenceKeypoint.new(1, cor.acc2) }), Parent = selSt })
-        local selTw
-        local m = { id = id }
-        function m:Sel(v)
-            tw(selSt, { Transparency = v and 0.05 or 1 }, 0.3)
-            tw(rst, { Color = v and cor.acc2 or cor.mute }, 0.3)
-            tw(miolo, { Size = v and UDim2.fromOffset(10, 10) or UDim2.fromOffset(0, 0) }, 0.35, BACK)
-            if v and not selTw then selTw = loop(selG, { Rotation = 360 }, 6)
-            elseif not v and selTw then selTw:Cancel(); selTw = nil end
-        end
-        b.MouseEnter:Connect(function() if cfg.metodo ~= id then tw(st, { Color = cor.acc }, 0.2) end end)
-        b.MouseLeave:Connect(function() tw(st, { Color = cor.borda }, 0.25) end)
-        b.MouseButton1Down:Connect(function() tw(sc, { Scale = 0.985 }, 0.08) end)
-        b.MouseButton1Up:Connect(function() tw(sc, { Scale = 1 }, 0.35, BACK) end)
-        b.MouseButton1Click:Connect(function() Metodo.set(id) end)
-        pg.cards[#pg.cards + 1] = { g = g, sc = sc }
-        metodos[id] = m
-    end
-    metodoCard("chat", "MÉTODO 1", "Por Chat", "Envie /jjs no chat para ativar o sistema. Depois, comece a clicar nas opções que aparecerem na tela.", "message-square")
-    metodoCard("padrao", "MÉTODO 2", "Padrão (Automático)", "Ative seu poli chinelo e o script realizará o procedimento automaticamente.", "zap")
-
-    -- controles do método Padrão
-    local cPad = card(pgMetodo, "Padrão · Automático", "zap")
-    local botPad
-    botPad = botaoP(cPad, "Ativar poli chinelo", "zap", function()
-        if cfg.on then
-            Padrao.setOn(false)
-        elseif Compat.remote ~= false then
-            Padrao.setOn(true)
-        end
-    end)
-    valor(cPad, "Estado", true)
-    toggle(cPad, "Resolver opções da tela", "clica sozinho nas opções que aparecerem", "autoUI", function(v)
-        if not cfg.on then return end
-        if v then Nav.iniciar("agir") else Nav.parar() end
-    end)
-    toggle(cPad, "Animação", "toca a animação do exercício", "anim", function(v)
-        if not v then Anim.stop() elseif cfg.on then Anim.play() end
-    end)
-    caixa(cPad, "Parar em", "0 = sem limite", "meta", "0", 0, 99999)
-    caixa(cPad, "Intervalo", "o jogo só conta 1 a cada ~0,6 s", "rate", "0.65", 0.6, 3)
-
-    -- controles do método Por Chat
-    local cChat = card(pgMetodo, "Por Chat · /jjs", "message-square")
-    valor(cChat, "Estado", true)
-    local botChat
-    botChat = botaoP(cChat, "Armar sem digitar /jjs", "mouse-pointer-click", function()
-        if Chat.armado then Chat.desarmar("cancelado", "info") else Chat.armar("botão") end
-    end)
-    toggle(cChat, "Aprender com meus cliques", "memoriza as opções que você escolhe", "aprender")
-    toggle(cChat, "Mostrar o que já estava na tela", "use se as opções não forem detectadas", "incluirTudo")
-
-    local cEtapas = card(pgMetodo, "Etapas acompanhadas", "list")
-    local opTxt = textoLivre(cEtapas, "Opções na tela: nenhuma")
-    local listaEtapas = lista(cEtapas, 7, "nenhuma etapa ainda", false)
-
-    ------------------------------------------------------------ página: PROGRESSO
-    local cProg = card(pgProg, "Progresso", "bar-chart-2")
-    local setCont, setEnv, setEtp = tiles(cProg, { { "Contagem", "hash" }, { "Enviadas", "send" }, { "Etapas", "list" } })
-    local setBarra = barra(cProg, "Até a meta")
-    valor(cProg, "Status", true)
-    botaoP(cProg, "Finalizar e destravar", "unlock", function(b)
-        if cfg.on then Padrao.setOn(false) end
-        if Chat.armado then Chat.desarmar("finalizado", "info") end
-        finalizar()
-        destravar()
-        UI.chip("parado")
-        UI.status("finalizado", "info")
-        UI.sync()
-    end)
-
-    ------------------------------------------------------------ página: SISTEMA
-    local cComp = card(pgSis, "Compatibilidade", "shield-check")
-    local diag = {}
-    for _, k in ipairs({ { "remote", "Remote da atividade" }, { "sinal", "Clique por sinal" }, { "toque", "Clique simulado" },
-        { "chat", "Comando /jjs (chat)" }, { "icones", "Ícones" } }) do
-        diag[k[1]] = valor(cComp, k[2])
-    end
-    botaoP(cComp, "Reverificar", "activity", function(b)
-        b:Set("carregando", "Verificando...")
-        task.spawn(function()
-            Remote.ultima = 0
-            try("compat", Compat.verificar)
-            task.wait(0.4)
-            b:Set("idle")
-            UI.sync()
-        end)
-    end)
-    local cLog = card(pgSis, "Registro", "terminal")
-    local listaLog = lista(cLog, 8, "sem eventos", true)
-    local cAt = card(pgSis, "Atalhos", "keyboard")
-    for _, a in ipairs({ { "Esconder / mostrar", "RightShift" }, { "Arrastar", "segura no topo" } }) do
-        local f = linha(cAt, a[1])
-        local kb = make("TextLabel", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(0, 22),
-            AutomaticSize = Enum.AutomaticSize.X, BackgroundColor3 = cor.alt, Text = a[2], TextColor3 = cor.texto, FontFace = med, TextSize = 11, Parent = f })
-        round(kb, 7)
-        borda(kb, cor.hover)
-        make("UIPadding", { PaddingLeft = UDim.new(0, 9), PaddingRight = UDim.new(0, 9), Parent = kb })
-    end
-
-    nav("metodo", "Método", "activity", 90)
-    nav("progresso", "Progresso", "bar-chart-2", 130)
-    nav("sistema", "Sistema", "terminal", 170)
-    for id, n in pairs(navs) do n.b.MouseButton1Click:Connect(function() irPara(id) end) end
-
-    ------------------------------------------------------------ ganchos da UI
-    local function mostraCard(cd, v)
-        if cd.grupo.Visible == v then return end
-        cd.grupo.Visible = v
-        if v then
-            cd.grupo.GroupTransparency = 1
-            tw(cd.grupo, { GroupTransparency = 0 }, 0.3)
-        end
-    end
-
-    UI.status = function(texto, tipo)
-        local c = TIPO[tipo or "info"] or cor.dim
-        for _, l in ipairs(statusLabels) do
-            l.Text = texto
-            tw(l, { TextColor3 = c }, 0.25)
-        end
-    end
-    UI.chip = setChip
-    UI.sync = function()
-        local chat = cfg.metodo == "chat"
-        for id, m in pairs(metodos) do m:Sel(id == cfg.metodo) end
-        mostraCard(cPad, not chat)
-        mostraCard(cChat, chat)
-        mostraCard(cEtapas, chat)
-        perfilSub.Text = chat and "Método: Por Chat" or "Método: Padrão"
-        if Compat.remote == false then
-            botPad:Set("desativado", "Remote da atividade não encontrado")
-        elseif cfg.on and Padrao.fase == "iniciando" then
-            botPad:Set("carregando", "Iniciando...")
-        elseif cfg.on then
-            botPad:Set("ativo", "Poli chinelo ativo · toque para parar")
-        else
-            botPad:Set("idle", "Ativar poli chinelo")
-        end
-        if Chat.armado then
-            botChat:Set("ativo", "Armado · toque para cancelar")
-        else
-            botChat:Set("idle", "Armar sem digitar /jjs")
-        end
-    end
-    UI.etapa = function(n, label, origem)
-        listaEtapas.push(label, origem == "auto" and "automático" or "seu clique", origem == "auto" and cor.acc2 or cor.ok, n)
-    end
-    UI.limparEtapas = function() listaEtapas.limpar() end
-    UI.log = function(e)
-        listaLog.push(e.msg, e.t, TIPO[e.tipo] or cor.dim)
-    end
-    UI.compat = function()
-        local function set(k, ok, txtOk, txtNo)
-            local l = diag[k]
-            l.Text = ok and txtOk or txtNo
-            l.TextColor3 = ok and cor.ok or cor.warn
-        end
-        set("remote", Compat.remote == true, "encontrado", Compat.remote == nil and "verificando..." or "não encontrado")
-        set("sinal", CAP.getconnections or CAP.firesignal, CAP.getconnections and "getconnections" or "firesignal", "indisponível")
-        set("toque", CAP.toque, "VirtualInputManager", "indisponível")
-        set("chat", Chat.hooks > 0, ("%d gancho(s) ativo(s)"):format(Chat.hooks), "sem ganchos (use o botão)")
-        set("icones", CAP.icones, "carregados", "indisponíveis (só texto)")
-    end
-
-    -- destaque das opções detectadas direto na tela do jogo
-    local destaques = {}
-    local function destacar(lista_)
-        local n = 0
-        if Nav.modo == "observar" then
-            for _, r in ipairs(lista_) do
-                n = n + 1
-                if n > 12 then break end
-                local h = destaques[n]
-                if not h then
-                    h = make("Frame", { BackgroundTransparency = 1, ZIndex = 100, Visible = false, Parent = gui })
-                    round(h, 8)
-                    livre(h)
-                    local s = borda(h, branco, 2)
-                    make("UIGradient", { Color = ColorSequence.new(cor.acc2, cor.acc), Rotation = 45, Parent = s })
-                    destaques[n] = h
-                end
-                local x, y, w, hh = Scan.retangulo(r.el)
-                h.Position = UDim2.fromOffset(x - 3, y - 3)
-                h.Size = UDim2.fromOffset(w + 6, hh + 6)
-                h.Visible = true
-            end
-        end
-        for i = n + 1, #destaques do destaques[i].Visible = false end
-    end
-    UI.opcoes = function(lista_)
-        destacar(lista_)
-        if #lista_ == 0 then
-            opTxt.Text = "Opções na tela: nenhuma"
-        else
-            local nomes = {}
-            for i, r in ipairs(lista_) do
-                if i > 6 then nomes[#nomes + 1] = ("+%d"):format(#lista_ - 6) break end
-                nomes[#nomes + 1] = r.label:sub(1, 22)
-            end
-            opTxt.Text = ("Opções na tela (%d): %s"):format(#lista_, table.concat(nomes, "  ·  "))
-        end
-    end
-
-    ------------------------------------------------------------ bolha minimizada
-    local TAM = 64
-    local bolha = make("TextButton", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 76, 0.5, 0), Size = UDim2.fromOffset(TAM, TAM),
-        BackgroundColor3 = cor.card, Text = "", AutoButtonColor = false, Visible = false, ZIndex = 60, Parent = gui })
-    round(bolha, 18)
-    local bolhaSt = borda(bolha, branco, 1.5)
-    local bolhaG = make("UIGradient", { Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, cor.acc2), ColorSequenceKeypoint.new(0.35, cor.borda),
-        ColorSequenceKeypoint.new(0.65, cor.borda), ColorSequenceKeypoint.new(1, cor.acc2) }), Parent = bolhaSt })
-    loop(bolhaG, { Rotation = 360 }, 3.5)
-    local bolhaSc = make("UIScale", { Scale = 0, Parent = bolha })
-    local bLogo = logo(bolha, TAM - 10, 18)
-    bLogo.AnchorPoint = Vector2.new(0.5, 0.5)
-    bLogo.Position = UDim2.fromScale(0.5, 0.5)
-    bLogo.ZIndex = 61
-    for _, x in ipairs(bLogo:GetChildren()) do
-        if x:IsA("GuiObject") then x.ZIndex = 62 end
-    end
-    local bDot = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -5, 0, 5), Size = UDim2.fromOffset(13, 13),
-        BackgroundColor3 = cor.mute, ZIndex = 66, Parent = bolha })
-    round(bDot, 7)
-    borda(bDot, cor.card, 2)
-    local bOnda = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(13, 13),
-        BackgroundColor3 = cor.acc2, BackgroundTransparency = 1, ZIndex = 65, Parent = bDot })
-    round(bOnda, 14)
-    local bCont = make("TextLabel", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 1, 0), Size = UDim2.fromOffset(0, 18),
-        AutomaticSize = Enum.AutomaticSize.X, BackgroundColor3 = cor.bg, Text = "0", TextColor3 = cor.texto, FontFace = bold, TextSize = 10,
-        Visible = false, ZIndex = 66, Parent = bolha })
-    round(bCont, 9)
-    borda(bCont, cor.borda)
-    make("UIPadding", { PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7), Parent = bCont })
-    local bOndaTw, bRodando
-    bolha.MouseEnter:Connect(function()
-        tw(bolhaSc, { Scale = 1.08 }, 0.35, BACK)
-        tw(bolha, { Rotation = 4 }, 0.35, BACK)
-    end)
-    bolha.MouseLeave:Connect(function()
-        tw(bolhaSc, { Scale = 1 }, 0.3)
-        tw(bolha, { Rotation = 0 }, 0.35)
-    end)
-
-    local fit = 1
-    local function recalcular()
-        local vp = gui.AbsoluteSize
-        fit = math.clamp(math.min((vp.X - 24) / LARG, (vp.Y - 24) / ALT, 1), 0.5, 1)
-    end
-    recalcular()
-
-    local function centroBolha()
-        local vp = gui.AbsoluteSize
-        local p = bolha.Position
-        return UDim2.fromOffset(p.X.Scale * vp.X + p.X.Offset, p.Y.Scale * vp.Y + p.Y.Offset)
-    end
-    local function verBolha(v)
-        if v then
-            bolha.Visible = true
-            bolhaSc.Scale = 0
-            bolha.Rotation = -25
-            tw(bolhaSc, { Scale = 1 }, 0.55, BACK)
-            tw(bolha, { Rotation = 0 }, 0.65, BACK)
-        else
-            tw(bolhaSc, { Scale = 0 }, 0.28, BACK, Enum.EasingDirection.In)
-            tw(bolha, { Rotation = 35 }, 0.28, Q, Enum.EasingDirection.In)
-            task.delay(0.29, function() if bolhaSc.Scale < 0.01 then bolha.Visible = false end end)
-        end
-    end
-
-    local visivel, posJanela = false, nil
-    local function mostrar(v, semBolha)
-        visivel = v
-        if v then
-            recalcular()
-            local deBolha = bolha.Visible
-            if deBolha then verBolha(false) end
-            posJanela = posJanela or raiz.Position
-            raiz.Visible = true
-            if deBolha then
-                raiz.Position = centroBolha()
-                escala.Scale = 0.1
-                tw(raiz, { Position = posJanela }, 0.6, Q)
-                tw(escala, { Scale = fit }, 0.65, BACK)
-            else
-                raiz.Position = posJanela
-                escala.Scale = 0.9 * fit
-                tw(escala, { Scale = fit }, 0.55, BACK)
-            end
-            tw(janela, { GroupTransparency = 0 }, 0.35)
-            tw(sombra, { ImageTransparency = 0.72 }, 0.5)
-            tw(jbStroke, { Transparency = 0.15 }, 0.4)
-            if atual then task.delay(deBolha and 0.15 or 0, function() if visivel then entrarCards(paginas[atual]) end end) end
-        else
-            posJanela = raiz.Position
-            if semBolha then
-                tw(escala, { Scale = 0.93 * fit }, 0.25, Q, Enum.EasingDirection.In)
-            else
-                tw(raiz, { Position = centroBolha() }, 0.38, Q, Enum.EasingDirection.In)
-                tw(escala, { Scale = 0.1 }, 0.38, Q, Enum.EasingDirection.In)
-                task.delay(0.24, function() if not visivel then verBolha(true) end end)
-            end
-            tw(janela, { GroupTransparency = 1 }, semBolha and 0.22 or 0.34)
-            tw(sombra, { ImageTransparency = 1 }, 0.2)
-            tw(jbStroke, { Transparency = 1 }, 0.2)
-            task.delay(semBolha and 0.26 or 0.4, function()
-                if not visivel then
-                    raiz.Visible = false
-                    raiz.Position = posJanela
-                end
-            end)
-        end
-    end
-    bind(gui:GetPropertyChangedSignal("AbsoluteSize"), function()
-        recalcular()
-        if visivel then escala.Scale = fit end
-    end)
-
-    local function intro()
-        local s = make("CanvasGroup", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(260, 210),
-            BackgroundTransparency = 1, Parent = gui })
-        local ssc = make("UIScale", { Parent = s })
-        local centro = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0, 70), Size = UDim2.fromOffset(72, 72),
-            BackgroundTransparency = 1, Parent = s })
-        local aneis = {}
-        for k = 1, 2 do
-            local a = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(72, 72),
-                BackgroundTransparency = 1, Parent = centro })
-            round(a, 26)
-            aneis[k] = borda(a, cor.acc2, 2)
-            aneis[k].Transparency = 1
-        end
-        local lg = logo(centro, 72, 28)
-        lg.AnchorPoint = Vector2.new(0.5, 0.5)
-        lg.Position = UDim2.fromScale(0.5, 0.5)
-        local lsc = make("UIScale", { Scale = 0, Parent = lg })
-        lg.Rotation = -40
-        local nome = make("TextLabel", { AnchorPoint = Vector2.new(0.5, 0), BackgroundTransparency = 1, Position = UDim2.new(0.5, 0, 0, 130),
-            Size = UDim2.fromOffset(240, 20), Text = "JJs Hub", TextColor3 = cor.texto, FontFace = bold, TextSize = 17, TextTransparency = 1, Parent = s })
-        local sub = make("TextLabel", { AnchorPoint = Vector2.new(0.5, 0), BackgroundTransparency = 1, Position = UDim2.new(0.5, 0, 0, 154),
-            Size = UDim2.fromOffset(240, 14), Text = "Atividade física", TextColor3 = cor.dim, FontFace = reg, TextSize = 11, TextTransparency = 1, Parent = s })
-        local trilho = make("Frame", { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 186), Size = UDim2.fromOffset(140, 3),
-            BackgroundColor3 = cor.off, BackgroundTransparency = 1, Parent = s })
-        round(trilho, 2)
-        local carga = make("Frame", { Size = UDim2.fromScale(0, 1), BackgroundColor3 = branco, Parent = trilho })
-        round(carga, 2)
-        grad(carga, cor.deep, cor.acc2, 0)
-        tw(lsc, { Scale = 1 }, 0.7, BACK)
-        tw(lg, { Rotation = 0 }, 0.8, BACK)
-        task.wait(0.25)
-        for k, st in ipairs(aneis) do
-            task.delay((k - 1) * 0.18, function()
-                st.Transparency = 0.1
-                tw(st.Parent, { Size = UDim2.fromOffset(150, 150) }, 0.9, Q)
-                tw(st, { Transparency = 1 }, 0.9, Enum.EasingStyle.Quad)
-            end)
-        end
-        nome.Position = UDim2.new(0.5, 0, 0, 140)
-        tw(nome, { TextTransparency = 0, Position = UDim2.new(0.5, 0, 0, 130) }, 0.5)
-        task.wait(0.1)
-        sub.Position = UDim2.new(0.5, 0, 0, 162)
-        tw(sub, { TextTransparency = 0, Position = UDim2.new(0.5, 0, 0, 154) }, 0.5)
-        tw(trilho, { BackgroundTransparency = 0 }, 0.3)
-        task.wait(0.15)
-        tw(carga, { Size = UDim2.fromScale(0.65, 1) }, 0.55, Enum.EasingStyle.Quad)
-        task.wait(0.6)
-        tw(carga, { Size = UDim2.fromScale(1, 1) }, 0.3, Enum.EasingStyle.Quad)
-        task.wait(0.4)
-        tw(lsc, { Scale = 1.15 }, 0.35, Q)
-        tw(ssc, { Scale = 0.9 }, 0.35, Q, Enum.EasingDirection.In)
-        tw(s, { GroupTransparency = 1 }, 0.3)
-        task.wait(0.15)
-        mostrar(true)
-        task.wait(0.3)
-        s:Destroy()
-    end
-
-    -- arrastar a janela (suavizado) e a bolha
-    do
-        local arrastando, ini, posIni, alvo
-        local function comecar(i)
-            if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-                arrastando, ini, posIni = true, i.Position, alvo or raiz.Position
-            end
-        end
-        topo.InputBegan:Connect(comecar)
-        side.InputBegan:Connect(comecar)
-        bind(UIS.InputChanged, function(i)
-            if arrastando and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
-                local d = i.Position - ini
-                alvo = UDim2.new(posIni.X.Scale, posIni.X.Offset + d.X / fit, posIni.Y.Scale, posIni.Y.Offset + d.Y / fit)
-            end
-        end)
-        bind(UIS.InputEnded, function(i)
-            if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then arrastando = false end
-        end)
-        bind(RunService.RenderStepped, function(dt)
-            if alvo then
-                raiz.Position = raiz.Position:Lerp(alvo, math.min(1, dt * 20))
-                if not arrastando and (raiz.Position.X.Offset - alvo.X.Offset) ^ 2 + (raiz.Position.Y.Offset - alvo.Y.Offset) ^ 2 < 0.25 then
-                    raiz.Position = alvo
-                    alvo = nil
-                end
-            end
-        end)
-    end
-    do
-        local segurando, ini, posIni, moveu
-        bolha.InputBegan:Connect(function(i)
-            if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-                segurando, ini, posIni, moveu = true, i.Position, bolha.Position, false
-                tw(bolhaSc, { Scale = 0.94 }, 0.1)
-            end
-        end)
-        bind(UIS.InputChanged, function(i)
-            if segurando and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
-                local d = i.Position - ini
-                if not moveu and d.Magnitude > 6 then moveu = true end
-                if moveu then bolha.Position = UDim2.new(posIni.X.Scale, posIni.X.Offset + d.X, posIni.Y.Scale, posIni.Y.Offset + d.Y) end
-            end
-        end)
-        bind(UIS.InputEnded, function(i)
-            if not segurando then return end
-            if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-                segurando = false
-                tw(bolhaSc, { Scale = 1 }, 0.35, BACK)
-                if not moveu then mostrar(true) end
-            end
-        end)
-    end
-    bind(UIS.InputBegan, function(i, gp)
-        if not gp and i.KeyCode == Enum.KeyCode.RightShift then mostrar(not visivel) end
-    end)
-    btnMin.MouseButton1Click:Connect(function() mostrar(false) end)
-
-    -- atualização periódica da interface (só trabalha quando há o que mostrar)
-    task.spawn(function()
-        while alive and gui.Parent do
-            local ocupado = cfg.on or Chat.armado
-            if visivel or ocupado or bolha.Visible then
-                local m, n = meta(), contagem()
-                setCont(n)
-                setEnv(af.enviadas)
-                setEtp(Nav.etapa)
-                if m > 0 then setBarra(n / m, ("%d / %d"):format(n, m)) else setBarra(0, "sem meta") end
-                if bolha.Visible then
-                    bCont.Visible = af.ativo
-                    bCont.Text = tostring(n)
-                end
-            end
-            if ocupado ~= bRodando then
-                bRodando = ocupado
-                tw(bDot, { BackgroundColor3 = ocupado and cor.acc2 or cor.mute }, 0.25)
-                if bOndaTw then bOndaTw:Cancel(); bOndaTw = nil end
-                bOnda.Size, bOnda.BackgroundTransparency = UDim2.fromOffset(13, 13), 1
-                if ocupado then
-                    bOnda.BackgroundTransparency = 0.35
-                    bOndaTw = TweenService:Create(bOnda, TweenInfo.new(1.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out, -1),
-                        { Size = UDim2.fromOffset(30, 30), BackgroundTransparency = 1 })
-                    bOndaTw:Play()
-                end
-            end
-            task.wait(0.5)
-        end
-    end)
-
-    UI.fechar = function()
-        mostrar(false, true)
-        verBolha(false)
-        task.delay(0.3, function() pcall(function() gui:Destroy() end) end)
-    end
-    btnFechar.MouseButton1Click:Connect(function() if ENV.jjs_hub_kill then ENV.jjs_hub_kill() end end)
-
-    -- estado inicial
-    irPara("metodo")
-    UI.chip("parado")
-    UI.status("pronto", "info")
-    UI.compat()
-    UI.sync()
-    task.spawn(intro)
+    return f
 end
 
-------------------------------------------------------------------
--- 6) LIGAÇÕES
-------------------------------------------------------------------
-construirUI()
-Chat.ligar()
-UI.compat()
-
--- ao renascer, a atividade precisa ser iniciada de novo
-bind(plr.CharacterAdded, function()
-    af.ativo, af.track, af.mov = false, nil, nil
-end)
-
--- checagem de compatibilidade do remote (espaçada, sem varrer a toda hora)
-task.spawn(function()
-    while alive do
-        local antes = Compat.remote
-        try("compat", Compat.verificar)
-        if antes ~= Compat.remote then UI.sync() end
-        task.wait(6)
+local function toggle(cd, titulo, desc, chave, cb)
+    local f = linha(cd, titulo, desc)
+    local trilho = make("TextButton", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(40, 22),
+        BackgroundColor3 = cor.off, Text = "", AutoButtonColor = false, Parent = f })
+    round(trilho, 11)
+    local tst = borda(trilho, cor.borda)
+    local bola = make("Frame", { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 4, 0.5, 0), Size = UDim2.fromOffset(14, 14),
+        BackgroundColor3 = cor.dim, Parent = trilho })
+    round(bola, 7)
+    local t = {}
+    local function pos(v)
+        return v and Vector2.new(1, 0.5) or Vector2.new(0, 0.5), v and UDim2.new(1, -4, 0.5, 0) or UDim2.new(0, 4, 0.5, 0)
     end
-end)
+    function t:Set(v, quieto)
+        cfg[chave] = v
+        local a, p = pos(v)
+        tw(trilho, { BackgroundColor3 = v and cor.acc or cor.off }, 0.25)
+        tw(tst, { Color = v and cor.acc or cor.borda }, 0.25)
+        tw(bola, { AnchorPoint = a, Position = p, Size = UDim2.fromOffset(14, 14), BackgroundColor3 = v and cor.bg or cor.dim }, 0.35, BACK)
+        if not quieto and cb then cb(v) end
+    end
+    trilho.MouseButton1Down:Connect(function() tw(bola, { Size = UDim2.fromOffset(19, 14) }, 0.12) end)
+    trilho.MouseLeave:Connect(function() tw(bola, { Size = UDim2.fromOffset(14, 14) }, 0.2) end)
+    trilho.MouseButton1Click:Connect(function() t:Set(not cfg[chave]) end)
+    t:Set(cfg[chave], true)
+    return t
+end
 
--- laço do método Padrão: só roda enquanto ligado
-task.spawn(function()
-    while alive do
-        if cfg.on and cfg.metodo == "padrao" then
-            try("padrão", Padrao.passo)
-            task.wait(math.max(tonumber(cfg.rate) or 0.65, 0.6))
+local function caixa(cd, titulo, desc, chave, ph, mn, mx, cb)
+    local f = linha(cd, titulo, desc)
+    local b = make("TextBox", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(92, 28),
+        BackgroundColor3 = cor.alt, Text = tostring(cfg[chave]), PlaceholderText = ph, PlaceholderColor3 = cor.mute, TextColor3 = cor.texto,
+        FontFace = med, TextSize = 12, ClearTextOnFocus = false, Parent = f })
+    round(b, 8)
+    local st = borda(b)
+    local sc = make("UIScale", { Parent = b })
+    b.Focused:Connect(function() tw(st, { Color = cor.acc }, 0.15); tw(sc, { Scale = 1.04 }, 0.3, BACK) end)
+    b.FocusLost:Connect(function()
+        tw(st, { Color = cor.borda }, 0.25)
+        tw(sc, { Scale = 1 }, 0.25)
+        local v = tonumber((b.Text:gsub(",", ".")))
+        if not v then
+            b.Text = tostring(cfg[chave])
+            local x = b.Position
+            tw(b, { Position = x + UDim2.fromOffset(5, 0) }, 0.05)
+            task.delay(0.05, function() tw(b, { Position = x }, 0.4, Enum.EasingStyle.Elastic) end)
+            return
+        end
+        v = math.clamp(v, mn, mx)
+        cfg[chave] = v
+        b.Text = tostring(v)
+        if cb then cb(v) end
+    end)
+end
+
+local function dropdown(cd, titulo, chave, opcoes, cb)
+    local f = linha(cd, titulo)
+    f.ZIndex = 5
+    local b = make("TextButton", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(156, 28),
+        BackgroundColor3 = cor.alt, Text = "", AutoButtonColor = false, ZIndex = 5, Parent = f })
+    round(b, 8)
+    local bst = borda(b)
+    local txt = make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(11, 0), Size = UDim2.new(1, -36, 1, 0), Text = cfg[chave],
+        TextColor3 = cor.texto, FontFace = med, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 5, Parent = b })
+    local seta = icone(b, "chevron-down", 14, cor.dim)
+    seta.AnchorPoint = Vector2.new(1, 0.5)
+    seta.Position = UDim2.new(1, -9, 0.5, 0)
+    seta.ZIndex = 5
+    local lista = make("Frame", { Position = UDim2.new(0, 0, 1, 6), Size = UDim2.new(1, 0, 0, 0), BackgroundColor3 = cor.card,
+        ClipsDescendants = true, Visible = false, ZIndex = 20, Parent = b })
+    round(lista, 8)
+    local lst = borda(lista, cor.hover)
+    make("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4), Parent = lista })
+    make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2), Parent = lista })
+    local aberto = false
+    local itens = {}
+    local function abrir(v)
+        aberto = v
+        tw(seta, { Rotation = v and 180 or 0, ImageColor3 = v and cor.acc or cor.dim }, 0.3)
+        tw(bst, { Color = v and cor.acc or cor.borda }, 0.2)
+        if v then
+            lista.Visible = true
+            tw(lista, { Size = UDim2.new(1, 0, 0, #opcoes * 30 + 8) }, 0.32)
+            for i, it in ipairs(itens) do
+                it.l.TextTransparency = 1
+                it.l.Position = UDim2.fromOffset(18, 0)
+                task.delay(0.03 * i, function() tw(it.l, { TextTransparency = 0, Position = UDim2.fromOffset(10, 0) }, 0.3) end)
+            end
         else
-            task.wait(0.3)
+            tw(lista, { Size = UDim2.new(1, 0, 0, 0) }, 0.2)
+            task.delay(0.2, function() if not aberto then lista.Visible = false end end)
         end
     end
-end)
+    for i, op in ipairs(opcoes) do
+        local o = make("TextButton", { Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = cor.hover, BackgroundTransparency = 1, Text = "",
+            AutoButtonColor = false, LayoutOrder = i, ZIndex = 21, Parent = lista })
+        round(o, 6)
+        local l = make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -20, 1, 0), Text = op,
+            TextColor3 = op == cfg[chave] and cor.acc or cor.texto, FontFace = med, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left,
+            ZIndex = 21, Parent = o })
+        itens[i] = { o = o, l = l, op = op }
+        o.MouseEnter:Connect(function() tw(o, { BackgroundTransparency = 0 }, 0.12) end)
+        o.MouseLeave:Connect(function() tw(o, { BackgroundTransparency = 1 }, 0.15) end)
+        o.MouseButton1Click:Connect(function()
+            cfg[chave] = op
+            txt.Text = op
+            txt.TextTransparency = 1
+            tw(txt, { TextTransparency = 0 }, 0.25)
+            for _, it in ipairs(itens) do tw(it.l, { TextColor3 = it.op == op and cor.acc or cor.texto }, 0.15) end
+            abrir(false)
+            if cb then cb(op) end
+        end)
+    end
+    b.MouseEnter:Connect(function() if not aberto then tw(b, { BackgroundColor3 = cor.hover }, 0.15) end end)
+    b.MouseLeave:Connect(function() tw(b, { BackgroundColor3 = cor.alt }, 0.2) end)
+    b.MouseButton1Click:Connect(function() abrir(not aberto) end)
+end
 
--- laço do navegador: lê a tela só quando necessário
-task.spawn(function()
-    while alive do
-        if Nav.modo then
-            try("scanner", Nav.tick)
-            task.wait(0.3)
-        elseif cfg.metodo == "chat" and not Chat.armado then
-            try("snapshot", Nav.tirarSnapshot) -- base prévia: evita perder opções que surgem logo após o /jjs
-            task.wait(2)
-        else
-            task.wait(0.5)
+local function contador(pai, inicial)
+    local nv = make("NumberValue", { Value = inicial or 0, Parent = pai })
+    local lbl = pai
+    nv.Changed:Connect(function(v) lbl.Text = tostring(math.floor(v + 0.5)) end)
+    lbl.Text = tostring(inicial or 0)
+    local alvo = inicial or 0
+    return function(n)
+        if n == alvo then return end
+        local subiu = n > alvo
+        alvo = n
+        tw(nv, { Value = n }, 0.45, Enum.EasingStyle.Quad)
+        if subiu then
+            local s = lbl:FindFirstChildOfClass("UIScale") or make("UIScale", { Parent = lbl })
+            s.Scale = 1.12
+            tw(s, { Scale = 1 }, 0.4, BACK)
         end
+    end
+end
+
+local function tiles(cd, lista)
+    local f = linha(cd, nil, nil, 78)
+    local out = {}
+    for i, t in ipairs(lista) do
+        local x = make("Frame", { Position = UDim2.new((i - 1) / #lista, i > 1 and 5 or 0, 0, 10), Size = UDim2.new(1 / #lista, -5, 0, 58),
+            BackgroundColor3 = cor.alt, Parent = f })
+        round(x, 9)
+        local ic = icone(x, t[2], 13, cor.mute)
+        ic.Position = UDim2.fromOffset(11, 10)
+        make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(30, 8), Size = UDim2.new(1, -36, 0, 16), Text = t[1],
+            TextColor3 = cor.dim, FontFace = med, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, Parent = x })
+        local n = make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(11, 26), Size = UDim2.new(1, -22, 0, 26), Text = "0",
+            TextColor3 = cor.texto, FontFace = bold, TextSize = 22, TextXAlignment = Enum.TextXAlignment.Left, Parent = x })
+        out[i] = contador(n, 0)
+    end
+    return table.unpack(out)
+end
+
+local function valor(cd, titulo)
+    local f = linha(cd, titulo)
+    return make("TextLabel", { AnchorPoint = Vector2.new(1, 0), BackgroundTransparency = 1, Position = UDim2.fromScale(1, 0), Size = UDim2.new(0, 230, 1, 0),
+        Text = "-", TextColor3 = cor.dim, FontFace = med, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Right,
+        TextTruncate = Enum.TextTruncate.AtEnd, Parent = f })
+end
+
+local function botao(cd, titulo, ic, cb)
+    local f = linha(cd, nil, nil, 50)
+    local b = make("TextButton", { Position = UDim2.fromOffset(0, 10), Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = cor.alt, Text = "",
+        AutoButtonColor = false, ClipsDescendants = true, Parent = f })
+    round(b, 9)
+    local st = borda(b)
+    local sc = make("UIScale", { Parent = b })
+    local i = icone(b, ic, 14, cor.dim)
+    i.AnchorPoint = Vector2.new(0, 0.5)
+    i.Position = UDim2.new(0, 13, 0.5, 0)
+    local l = make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(36, 0), Size = UDim2.new(1, -44, 1, 0), Text = titulo,
+        TextColor3 = cor.texto, FontFace = med, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, Parent = b })
+    b.MouseEnter:Connect(function()
+        tw(b, { BackgroundColor3 = cor.hover }, 0.15)
+        tw(st, { Color = cor.acc }, 0.2)
+        tw(i, { ImageColor3 = cor.acc }, 0.2)
+        tw(l, { Position = UDim2.fromOffset(40, 0) }, 0.3)
+    end)
+    b.MouseLeave:Connect(function()
+        tw(b, { BackgroundColor3 = cor.alt }, 0.2)
+        tw(st, { Color = cor.borda }, 0.25)
+        tw(i, { ImageColor3 = cor.dim }, 0.25)
+        tw(l, { Position = UDim2.fromOffset(36, 0) }, 0.3)
+    end)
+    b.MouseButton1Down:Connect(function(x, y)
+        tw(sc, { Scale = 0.97 }, 0.08)
+        local p = Vector2.new(x - b.AbsolutePosition.X, b.AbsoluteSize.Y / 2)
+        local r = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(p.X, p.Y), Size = UDim2.fromOffset(0, 0),
+            BackgroundColor3 = cor.acc, BackgroundTransparency = 0.7, Parent = b })
+        round(r, 200)
+        local d = b.AbsoluteSize.X * 2.2
+        tw(r, { Size = UDim2.fromOffset(d, d), BackgroundTransparency = 1 }, 0.6, Enum.EasingStyle.Quad)
+        task.delay(0.62, function() r:Destroy() end)
+    end)
+    b.MouseButton1Up:Connect(function() tw(sc, { Scale = 1 }, 0.4, BACK) end)
+    b.MouseButton1Click:Connect(cb)
+end
+
+local function barra(cd, titulo)
+    local f = linha(cd, titulo, nil, 52)
+    f:FindFirstChildOfClass("TextLabel").Size = UDim2.new(0.5, 0, 0, 34)
+    local t = make("TextLabel", { AnchorPoint = Vector2.new(1, 0), BackgroundTransparency = 1, Position = UDim2.new(1, 0, 0, 0), Size = UDim2.new(0.5, 0, 0, 34),
+        Text = "sem meta", TextColor3 = cor.dim, FontFace = med, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Right, Parent = f })
+    local trilho = make("Frame", { Position = UDim2.fromOffset(0, 34), Size = UDim2.new(1, 0, 0, 8), BackgroundColor3 = cor.off, Parent = f })
+    round(trilho, 4)
+    local enche = make("Frame", { Size = UDim2.fromScale(0, 1), BackgroundColor3 = cor.acc, ClipsDescendants = true, Parent = trilho })
+    round(enche, 4)
+    local luz = make("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = cor.mute, Parent = enche })
+    round(luz, 4)
+    loop(brilho(luz, 0.12), { Offset = Vector2.new(1, 0) }, 1.6, SINE)
+    local ultimo = -1
+    return function(frac, texto)
+        frac = math.clamp(frac, 0, 1)
+        if frac ~= ultimo then
+            ultimo = frac
+            tw(enche, { Size = UDim2.fromScale(frac, 1) }, 0.5)
+            tw(enche, { BackgroundColor3 = frac >= 1 and Color3.fromRGB(80, 210, 120) or cor.acc }, 0.3)
+        end
+        t.Text = texto
+    end
+end
+
+local function nav(id, titulo, ic, y)
+    local b = make("TextButton", { Position = UDim2.fromOffset(10, y), Size = UDim2.new(1, -20, 0, 36), BackgroundTransparency = 1, Text = "",
+        AutoButtonColor = false, ZIndex = 2, Parent = side })
+    local i = icone(b, ic, 16, cor.dim)
+    i.AnchorPoint = Vector2.new(0, 0.5)
+    i.Position = UDim2.new(0, 14, 0.5, 0)
+    i.ZIndex = 2
+    local l = make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(40, 0), Size = UDim2.new(1, -44, 1, 0), Text = titulo,
+        TextColor3 = cor.dim, FontFace = med, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 2, Parent = b })
+    navs[id] = { b = b, i = i, l = l, y = y, titulo = titulo, ic = ic }
+    b.MouseEnter:Connect(function()
+        if atual ~= id then tw(l, { TextColor3 = cor.texto, Position = UDim2.fromOffset(43, 0) }, 0.2) end
+    end)
+    b.MouseLeave:Connect(function()
+        if atual ~= id then tw(l, { TextColor3 = cor.dim, Position = UDim2.fromOffset(40, 0) }, 0.25) end
+    end)
+    return b
+end
+
+local function entrarCards(pg)
+    for i, c in ipairs(pg.cards) do
+        c.g.GroupTransparency = 1
+        c.sc.Scale = 0.96
+        task.delay(0.06 * (i - 1), function()
+            tw(c.g, { GroupTransparency = 0 }, 0.35)
+            tw(c.sc, { Scale = 1 }, 0.5, BACK)
+        end)
+    end
+end
+
+local function irPara(id)
+    if atual == id then return end
+    local antes = atual and paginas[atual]
+    atual = id
+    local n = navs[id]
+    tw(navHL, { Position = UDim2.fromOffset(10, n.y) }, 0.4)
+    navBar.Size = UDim2.fromOffset(3, 30)
+    tw(navBar, { Size = UDim2.fromOffset(3, 18) }, 0.5, BACK)
+    for k, v in pairs(navs) do
+        tw(v.l, { TextColor3 = k == id and cor.texto or cor.dim, Position = UDim2.fromOffset(40, 0) }, 0.2)
+        tw(v.i, { ImageColor3 = k == id and cor.acc or cor.dim }, 0.2)
+    end
+    topoTxt.Text = n.titulo
+    topoSub.Text = paginas[id].sub or ""
+    topoTxt.TextTransparency, topoSub.TextTransparency = 1, 1
+    topoTxt.Position, topoSub.Position = UDim2.fromOffset(70, 13), UDim2.fromOffset(70, 32)
+    tw(topoTxt, { TextTransparency = 0, Position = UDim2.fromOffset(60, 13) }, 0.35)
+    task.delay(0.05, function() tw(topoSub, { TextTransparency = 0, Position = UDim2.fromOffset(60, 32) }, 0.35) end)
+    setIcon(topoIc, n.ic)
+    topoIc.Rotation = -30
+    topoIc.Size = UDim2.fromOffset(8, 8)
+    tw(topoIc, { Rotation = 0, Size = UDim2.fromOffset(16, 16) }, 0.5, BACK)
+    if antes then antes.frame.Visible = false end
+    local p = paginas[id]
+    p.frame.Visible = true
+    p.frame.CanvasPosition = Vector2.zero
+    entrarCards(p)
+end
+
+local pgAf = novaPagina("af", "faz o exercício sozinho")
+local pgCred = novaPagina("cred", "quem fez isso aqui")
+
+local status, setCont, setEnv, setBarra, tgOn
+
+local c1 = card(pgAf, "Atividade física", "activity")
+dropdown(c1, "Atividade", "sel", LISTA)
+tgOn = toggle(c1, "Fazer sozinho", "já faz com a animação · desligar só pausa", "on", function(v)
+    af.ultimo = 0
+    if v then
+        if af.ativo ~= cfg.sel then af.enviadas = 0 end
+    else
+        pararAnim()
+    end
+    setChip(v)
+    if not status then return end
+    if v then
+        status.Text = af.ativo == cfg.sel and "continuando..." or "começando..."
+    else
+        status.Text = af.ativo and ("pausado em %d"):format(contagem()) or "parado"
     end
 end)
 
--- supervisor do método por chat
+local function pausar()
+    pararAnim()
+    cfg.on = false
+    tgOn:Set(false, true)
+    setChip(false)
+    status.Text = ("parado em %d (sem finalizar)"):format(contagem())
+end
+
+caixa(c1, "Parar em", "0 = sem limite", "meta", "0", 0, 99999, function()
+    if meta() > 0 and contagem() >= meta() and cfg.on then pausar() end
+end)
+caixa(c1, "Intervalo", "o jogo só conta 1 a cada ~0,6 s", "rate", "0.65", 0.6, 3)
+
+local c2 = card(pgAf, "Progresso", "bar-chart-2")
+setCont, setEnv = tiles(c2, { { "Contagem", "hash" }, { "Enviadas", "send" } })
+setBarra = barra(c2, "Até a meta")
+status = valor(c2, "Status")
+status.Text = "parado"
+botao(c2, "Finalizar e destravar", "unlock", function()
+    finalizar()
+    cfg.on = false
+    tgOn:Set(false, true)
+    setChip(false)
+    destravar()
+    status.Text = "finalizado"
+end)
+
+local function baixarFoto(url, arquivo)
+    local pegar = getcustomasset or getsynasset
+    if not (writefile and pegar) then return nil end
+    local ok, res = pcall(function()
+        if makefolder and isfolder and not isfolder("dp_af") then makefolder("dp_af") end
+        local caminho = "dp_af/" .. arquivo
+        if not (isfile and isfile(caminho)) then
+            local dados = game:HttpGet(url)
+            if not dados or #dados < 100 then error("vazio") end
+            writefile(caminho, dados)
+        end
+        return pegar(caminho)
+    end)
+    if ok then return res end
+end
+
+local cc = card(pgCred, "Créditos", "heart")
+local function pessoa(nome, papel, foto, arquivo)
+    local f = linha(cc, nil, nil, 66)
+    local av = make("Frame", { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 2, 0.5, 0), Size = UDim2.fromOffset(42, 42),
+        BackgroundColor3 = cor.alt, Parent = f })
+    round(av, 21)
+    local anel = borda(av, Color3.new(1, 1, 1), 2)
+    local ag = make("UIGradient", { Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, cor.acc), ColorSequenceKeypoint.new(0.5, cor.bg),
+        ColorSequenceKeypoint.new(1, cor.acc) }), Parent = anel })
+    loop(ag, { Rotation = 360 }, 4)
+    local letra = make("TextLabel", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Text = nome:sub(1, 1), TextColor3 = cor.acc, FontFace = bold,
+        TextSize = 17, Parent = av })
+    local img = make("ImageLabel", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ImageTransparency = 1,
+        ScaleType = Enum.ScaleType.Crop, Parent = av })
+    round(img, 21)
+    if foto then
+        task.spawn(function()
+            local id = baixarFoto(foto, arquivo)
+            if not id or not img.Parent then return end
+            img.Image = id
+            tw(img, { ImageTransparency = 0 }, 0.5)
+            tw(letra, { TextTransparency = 1 }, 0.3)
+        end)
+    end
+    local nm = make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(56, 15), Size = UDim2.new(1, -140, 0, 18), Text = nome,
+        TextColor3 = cor.texto, FontFace = bold, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left, Parent = f })
+    make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(56, 35), Size = UDim2.new(1, -140, 0, 14), Text = papel,
+        TextColor3 = cor.dim, FontFace = reg, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, Parent = f })
+    local tag = make("TextLabel", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(62, 22),
+        BackgroundColor3 = cor.accEsc, Text = "DEV", TextColor3 = cor.acc, FontFace = bold, TextSize = 10, Parent = f })
+    round(tag, 11)
+    local sc = make("UIScale", { Parent = av })
+    f.MouseEnter:Connect(function()
+        tw(sc, { Scale = 1.1 }, 0.35, BACK)
+        tw(nm, { Position = UDim2.fromOffset(60, 15), TextColor3 = cor.acc }, 0.25)
+    end)
+    f.MouseLeave:Connect(function()
+        tw(sc, { Scale = 1 }, 0.3)
+        tw(nm, { Position = UDim2.fromOffset(56, 15), TextColor3 = cor.texto }, 0.25)
+    end)
+end
+pessoa("Angel", "criador", "https://i.postimg.cc/wx1wJpG9/a7f49b629c068df968563607d47582e6.webp", "angel.webp")
+pessoa("Ninhoous", "criador", "https://i.postimg.cc/VLM4GFwT/king-quincy-icons-%28BLEACH%29-%281%29.jpg", "ninhoous.jpg")
+
+local c4 = card(pgCred, "Atalhos", "keyboard")
+local function atalho(t, k)
+    local f = linha(c4, t)
+    local kb = make("TextLabel", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(0, 22),
+        AutomaticSize = Enum.AutomaticSize.X, BackgroundColor3 = cor.alt, Text = k, TextColor3 = cor.texto, FontFace = med, TextSize = 11, Parent = f })
+    round(kb, 6)
+    borda(kb, cor.hover)
+    make("UIPadding", { PaddingLeft = UDim.new(0, 9), PaddingRight = UDim.new(0, 9), Parent = kb })
+end
+atalho("Esconder / mostrar", "RightShift")
+atalho("Arrastar", "segura no topo")
+
+nav("af", "Atividade", "activity", 90)
+nav("cred", "Créditos", "heart", 130)
+for id, n in pairs(navs) do n.b.MouseButton1Click:Connect(function() irPara(id) end) end
+
+local FOTO_MIN = "https://i.postimg.cc/63tNqQ0c/7a4ec7c1f6654b621124c95aeb9f875d.webp"
+local TAM = 64
+local bolha = make("TextButton", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 76, 0.5, 0), Size = UDim2.fromOffset(TAM, TAM),
+    BackgroundColor3 = cor.card, Text = "", AutoButtonColor = false, Visible = false, ZIndex = 60, Parent = gui })
+round(bolha, 18)
+local bolhaSt = borda(bolha, Color3.new(1, 1, 1), 1.5)
+local bolhaG = make("UIGradient", { Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, cor.texto), ColorSequenceKeypoint.new(0.35, cor.borda),
+    ColorSequenceKeypoint.new(0.65, cor.borda), ColorSequenceKeypoint.new(1, cor.texto) }), Parent = bolhaSt })
+loop(bolhaG, { Rotation = 360 }, 3.5)
+local bolhaSc = make("UIScale", { Scale = 0, Parent = bolha })
+
+local bLogo = logo(bolha, TAM - 10, 18)
+bLogo.AnchorPoint = Vector2.new(0.5, 0.5)
+bLogo.Position = UDim2.fromScale(0.5, 0.5)
+bLogo.ZIndex = 61
+for _, x in ipairs(bLogo:GetChildren()) do if x:IsA("GuiObject") then x.ZIndex = 62 end end
+local bFoto = make("ImageLabel", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new(1, -10, 1, -10),
+    BackgroundTransparency = 1, ImageTransparency = 1, ScaleType = Enum.ScaleType.Crop, ZIndex = 63, Parent = bolha })
+round(bFoto, 13)
 task.spawn(function()
-    while alive do
-        try("chat", Chat.vigiar)
+    local id = baixarFoto(FOTO_MIN, "minimizado.webp")
+    if not id or not bFoto.Parent then return end
+    bFoto.Image = id
+    tw(bFoto, { ImageTransparency = 0 }, 0.4)
+    task.delay(0.4, function() bLogo.Visible = false end)
+    local sf = make("ImageLabel", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = cor.card, Image = id, ImageTransparency = 1,
+        ScaleType = Enum.ScaleType.Crop, ZIndex = 5, Parent = logoBox })
+    round(sf, 10)
+    tw(sf, { ImageTransparency = 0 }, 0.4)
+end)
+
+local bDot = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -5, 0, 5), Size = UDim2.fromOffset(13, 13),
+    BackgroundColor3 = cor.mute, ZIndex = 66, Parent = bolha })
+round(bDot, 7)
+borda(bDot, cor.card, 2)
+local bOnda = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(13, 13),
+    BackgroundColor3 = Color3.fromRGB(80, 210, 120), BackgroundTransparency = 1, ZIndex = 65, Parent = bDot })
+round(bOnda, 14)
+local bCont = make("TextLabel", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 1, 0), Size = UDim2.fromOffset(0, 18),
+    AutomaticSize = Enum.AutomaticSize.X, BackgroundColor3 = cor.bg, Text = "0", TextColor3 = cor.texto, FontFace = bold, TextSize = 10,
+    Visible = false, ZIndex = 66, Parent = bolha })
+round(bCont, 9)
+borda(bCont, cor.borda)
+make("UIPadding", { PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7), Parent = bCont })
+local bOndaTw
+local bRodando
+
+bolha.MouseEnter:Connect(function()
+    tw(bolhaSc, { Scale = 1.08 }, 0.35, BACK)
+    tw(bolha, { Rotation = 4 }, 0.35, BACK)
+end)
+bolha.MouseLeave:Connect(function()
+    tw(bolhaSc, { Scale = 1 }, 0.3)
+    tw(bolha, { Rotation = 0 }, 0.35)
+end)
+
+task.spawn(function()
+    while gui.Parent do
+        local on = cfg.on == true
+        if on ~= bRodando then
+            bRodando = on
+            tw(bDot, { BackgroundColor3 = on and Color3.fromRGB(80, 210, 120) or cor.mute }, 0.25)
+            if bOndaTw then bOndaTw:Cancel(); bOndaTw = nil end
+            bOnda.Size, bOnda.BackgroundTransparency = UDim2.fromOffset(13, 13), 1
+            if on then
+                bOnda.BackgroundTransparency = 0.35
+                bOndaTw = TweenService:Create(bOnda, TweenInfo.new(1.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out, -1),
+                    { Size = UDim2.fromOffset(30, 30), BackgroundTransparency = 1 })
+                bOndaTw:Play()
+            end
+        end
+        if bolha.Visible then
+            bCont.Visible = af.ativo ~= nil
+            bCont.Text = tostring(contagem())
+        end
+        task.wait(0.25)
+    end
+end)
+
+local function centroBolha()
+    local vp = gui.AbsoluteSize
+    local p = bolha.Position
+    return UDim2.fromOffset(p.X.Scale * vp.X + p.X.Offset, p.Y.Scale * vp.Y + p.Y.Offset)
+end
+
+local function verBolha(v)
+    if v then
+        bolha.Visible = true
+        bolhaSc.Scale = 0
+        bolha.Rotation = -25
+        tw(bolhaSc, { Scale = 1 }, 0.55, BACK)
+        tw(bolha, { Rotation = 0 }, 0.65, BACK)
+    else
+        tw(bolhaSc, { Scale = 0 }, 0.28, BACK, Enum.EasingDirection.In)
+        tw(bolha, { Rotation = 35 }, 0.28, Q, Enum.EasingDirection.In)
+        task.delay(0.29, function() if bolhaSc.Scale < 0.01 then bolha.Visible = false end end)
+    end
+end
+
+local visivel = false
+local posJanela
+local function mostrar(v, semBolha)
+    visivel = v
+    if v then
+        local deBolha = bolha.Visible
+        if deBolha then verBolha(false) end
+        posJanela = posJanela or raiz.Position
+        raiz.Visible = true
+        if deBolha then
+            raiz.Position = centroBolha()
+            escala.Scale = 0.1
+            tw(raiz, { Position = posJanela }, 0.6, Q)
+            tw(escala, { Scale = 1 }, 0.65, BACK)
+        else
+            raiz.Position = posJanela
+            escala.Scale = 0.9
+            tw(escala, { Scale = 1 }, 0.55, BACK)
+        end
+        tw(janela, { GroupTransparency = 0 }, 0.35)
+        tw(sombra, { ImageTransparency = 0.45 }, 0.5)
+        tw(jbStroke, { Transparency = 0 }, 0.4)
+        if atual then task.delay(deBolha and 0.15 or 0, function() if visivel then entrarCards(paginas[atual]) end end) end
+    else
+        posJanela = raiz.Position
+        if semBolha then
+            tw(escala, { Scale = 0.93 }, 0.25, Q, Enum.EasingDirection.In)
+        else
+            tw(raiz, { Position = centroBolha() }, 0.38, Q, Enum.EasingDirection.In)
+            tw(escala, { Scale = 0.1 }, 0.38, Q, Enum.EasingDirection.In)
+            task.delay(0.24, function() if not visivel then verBolha(true) end end)
+        end
+        tw(janela, { GroupTransparency = 1 }, semBolha and 0.22 or 0.34)
+        tw(sombra, { ImageTransparency = 1 }, 0.2)
+        tw(jbStroke, { Transparency = 1 }, 0.2)
+        task.delay(semBolha and 0.26 or 0.4, function()
+            if not visivel then
+                raiz.Visible = false
+                raiz.Position = posJanela
+            end
+        end)
+    end
+end
+
+local function intro()
+    local s = make("CanvasGroup", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(260, 220),
+        BackgroundTransparency = 1, Parent = gui })
+    local ssc = make("UIScale", { Parent = s })
+    local centro = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0, 70), Size = UDim2.fromOffset(72, 72),
+        BackgroundTransparency = 1, Parent = s })
+    local aneis = {}
+    for k = 1, 2 do
+        local a = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(72, 72),
+            BackgroundTransparency = 1, Parent = centro })
+        round(a, 26)
+        aneis[k] = borda(a, cor.acc, 2)
+        aneis[k].Transparency = 1
+        aneis[k].Parent.Name = "anel" .. k
+    end
+    local lg = logo(centro, 72, 28)
+    lg.AnchorPoint = Vector2.new(0.5, 0.5)
+    lg.Position = UDim2.fromScale(0.5, 0.5)
+    local lsc = make("UIScale", { Scale = 0, Parent = lg })
+    lg.Rotation = -40
+    local nome = make("TextLabel", { AnchorPoint = Vector2.new(0.5, 0), BackgroundTransparency = 1, Position = UDim2.new(0.5, 0, 0, 130),
+        Size = UDim2.fromOffset(240, 20), Text = "Atividade física", TextColor3 = cor.texto, FontFace = bold, TextSize = 17,
+        TextTransparency = 1, Parent = s })
+    local by = make("TextLabel", { AnchorPoint = Vector2.new(0.5, 0), BackgroundTransparency = 1, Position = UDim2.new(0.5, 0, 0, 154),
+        Size = UDim2.fromOffset(240, 14), Text = "by Angel & Ninhoous", TextColor3 = cor.dim, FontFace = reg, TextSize = 11,
+        TextTransparency = 1, Parent = s })
+    local trilho = make("Frame", { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 186), Size = UDim2.fromOffset(140, 3),
+        BackgroundColor3 = cor.off, BackgroundTransparency = 1, Parent = s })
+    round(trilho, 2)
+    local carga = make("Frame", { Size = UDim2.fromScale(0, 1), BackgroundColor3 = cor.acc, Parent = trilho })
+    round(carga, 2)
+
+    tw(lsc, { Scale = 1 }, 0.7, BACK)
+    tw(lg, { Rotation = 0 }, 0.8, BACK)
+    task.wait(0.25)
+    for k, st in ipairs(aneis) do
+        task.delay((k - 1) * 0.18, function()
+            local a = st.Parent
+            st.Transparency = 0.1
+            tw(a, { Size = UDim2.fromOffset(150, 150) }, 0.9, Q)
+            tw(st, { Transparency = 1 }, 0.9, Enum.EasingStyle.Quad)
+        end)
+    end
+    nome.Position = UDim2.new(0.5, 0, 0, 140)
+    tw(nome, { TextTransparency = 0, Position = UDim2.new(0.5, 0, 0, 130) }, 0.5)
+    task.wait(0.1)
+    by.Position = UDim2.new(0.5, 0, 0, 162)
+    tw(by, { TextTransparency = 0, Position = UDim2.new(0.5, 0, 0, 154) }, 0.5)
+    tw(trilho, { BackgroundTransparency = 0 }, 0.3)
+    task.wait(0.15)
+    tw(carga, { Size = UDim2.fromScale(0.65, 1) }, 0.55, Enum.EasingStyle.Quad)
+    task.wait(0.6)
+    tw(carga, { Size = UDim2.fromScale(1, 1) }, 0.3, Enum.EasingStyle.Quad)
+    task.wait(0.4)
+    tw(lsc, { Scale = 1.15 }, 0.35, Q)
+    tw(ssc, { Scale = 0.9 }, 0.35, Q, Enum.EasingDirection.In)
+    tw(s, { GroupTransparency = 1 }, 0.3)
+    task.wait(0.15)
+    mostrar(true)
+    task.wait(0.3)
+    s:Destroy()
+end
+
+task.spawn(function()
+    irPara("af")
+    intro()
+end)
+
+do
+    local arrastando, ini, posIni, alvo
+    local function comecar(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            arrastando, ini, posIni = true, i.Position, alvo or raiz.Position
+        end
+    end
+    topo.InputBegan:Connect(comecar)
+    side.InputBegan:Connect(comecar)
+    conns[#conns + 1] = UIS.InputChanged:Connect(function(i)
+        if arrastando and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            local d = i.Position - ini
+            alvo = UDim2.new(posIni.X.Scale, posIni.X.Offset + d.X, posIni.Y.Scale, posIni.Y.Offset + d.Y)
+        end
+    end)
+    conns[#conns + 1] = UIS.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then arrastando = false end
+    end)
+    conns[#conns + 1] = RunService.RenderStepped:Connect(function(dt)
+        if alvo then
+            raiz.Position = raiz.Position:Lerp(alvo, math.min(1, dt * 20))
+            if not arrastando and (raiz.Position.X.Offset - alvo.X.Offset) ^ 2 + (raiz.Position.Y.Offset - alvo.Y.Offset) ^ 2 < 0.25 then
+                raiz.Position = alvo
+                alvo = nil
+            end
+        end
+    end)
+end
+
+conns[#conns + 1] = UIS.InputBegan:Connect(function(i, gp)
+    if not gp and i.KeyCode == Enum.KeyCode.RightShift then mostrar(not visivel) end
+end)
+btnMin.MouseButton1Click:Connect(function() mostrar(false) end)
+
+do
+    local segurando, ini, posIni, moveu
+    bolha.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            segurando, ini, posIni, moveu = true, i.Position, bolha.Position, false
+            tw(bolhaSc, { Scale = 0.94 }, 0.1)
+        end
+    end)
+    conns[#conns + 1] = UIS.InputChanged:Connect(function(i)
+        if segurando and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            local d = i.Position - ini
+            if not moveu and d.Magnitude > 6 then moveu = true end
+            if moveu then bolha.Position = UDim2.new(posIni.X.Scale, posIni.X.Offset + d.X, posIni.Y.Scale, posIni.Y.Offset + d.Y) end
+        end
+    end)
+    conns[#conns + 1] = UIS.InputEnded:Connect(function(i)
+        if not segurando then return end
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            segurando = false
+            tw(bolhaSc, { Scale = 1 }, 0.35, BACK)
+            if not moveu then mostrar(true) end
+        end
+    end)
+end
+
+conns[#conns + 1] = RunService.Heartbeat:Connect(function()
+    if not cfg.on then return end
+    local agora = os.clock()
+    if agora - af.ultimo < math.max(cfg.rate, 0.6) then return end
+    af.ultimo = agora
+    local nome = cfg.sel
+    local r = getRemote(nome)
+    if not r then
+        status.Text = "remote " .. nome .. " não encontrado"
+        return
+    end
+    if af.ativo ~= nome then
+        finalizar()
+        salvarMov()
+        pcall(function() r:FireServer("Start", arg(nome)) end)
+        af.ativo, af.conta = nome, 0
+        tocarAnim(nome)
+        return
+    end
+    if not af.track and cfg.anim then tocarAnim(nome) end
+    if meta() > 0 and contagem() >= meta() then
+        pausar()
+        return
+    end
+    if pcall(function() r:FireServer("Add") end) then
+        af.enviadas = af.enviadas + 1
+        af.conta = af.conta + 1
+    end
+    status.Text = nome .. " em andamento"
+end)
+
+task.spawn(function()
+    while gui.Parent do
+        local m, n = meta(), contagem()
+        setCont(n)
+        setEnv(af.enviadas)
+        if m > 0 then setBarra(n / m, ("%d / %d"):format(n, m)) else setBarra(0, "sem meta") end
         task.wait(0.5)
     end
 end)
 
 local function matar()
-    alive = false
-    if cfg.on or af.ativo then pcall(finalizar) end
+    if cfg.on or af.ativo then finalizar() end
     cfg.on = false
-    Chat.armado = false
-    pcall(Nav.parar)
     for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
-    pcall(UI.fechar)
-    ENV.jjs_hub_kill = nil
+    mostrar(false, true)
+    verBolha(false)
+    task.delay(0.3, function() pcall(function() gui:Destroy() end) end)
+    if getgenv then getgenv().dp_af_kill = nil end
 end
-ENV.jjs_hub_kill = matar
+if getgenv then getgenv().dp_af_kill = matar end
+btnFechar.MouseButton1Click:Connect(matar)
