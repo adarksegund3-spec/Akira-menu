@@ -1,17 +1,15 @@
 --[[
-	BedWars Lite  |  Author: YOUR_NAME_HERE
-	UI: WindUI (Footagesus)  https://github.com/Footagesus/WindUI
-	BedWars module access (Knit / ItemMeta / Store / BlockEngine) adapted from
-	VapeVoidware/VWRewrite (games/6872274481.lua). Check that repo's license before redistributing.
+	BedWars Lite v2  |  Author: ANGEL
+	UI: WindUI (Footagesus) https://github.com/Footagesus/WindUI
+	BedWars access adapted from VapeVoidware/VWRewrite (games/6872274481.lua) - check its license before redistributing.
 
-	Audit notes (fixes vs. original):
-	 - Removed the global remote "middleware" (decorateRemote/shouldThrottle). It dropped calls
-	   (default 0.1s throttle, InvokeServer returned nothing) -> broke shop purchases.
-	 - Removed coreswitch/corehotbarswitch (destroyed accessories, faked HandInvItem, rewrote the
-	   hotbar GUI) -> broke holding/equipping tools. Hotbar switching now uses the game's own Store dispatch.
-	 - Removed Client.Get / isBlockBreakable global hooks and the store/bedwars monitored-table proxies.
-	 - No blocking Event:Wait() calls; all connections/threads go through a Maid and are cleaned on unload.
-	 - Every module access is pcall-guarded with timeouts; a failing feature disables itself instead of crashing.
+	v2 changes (why v1 did nothing):
+	 - v1 required Knit + debug.getupvalue to load before ANY combat/assist feature could start. On executors with a limited
+	   debug library (most mobile ones) that never finished, so every feature refused to enable.
+	 - Now the essentials use only replicated data: character.HandInvItem (hand), character.InventoryFolder (items),
+	   RemoteEvents found by name (SwordHit / SetInvItem / PickupItemDrop). Knit/SwordController are optional extras.
+	 - Bridge Assist fixed: the block row under your feet was computed 1 stud too high (missing root half-height).
+	 - Item switching = the game's own hotbar dispatch, or the SetInvItem remote. No fake accessories / GUI edits.
 ]]
 
 --// Services
@@ -49,78 +47,94 @@ if not okUI or not WindUI then warn("[BWLite] Failed to load WindUI: " .. tostri
 local function notify(title, content, dur)
 	pcall(function() WindUI:Notify({Title = title, Content = content, Duration = dur or 4}) end)
 end
+local function try(f) local ok, r = pcall(f) return ok and r or nil end
 
 --// Config
 local cfg = {
-	ReachRange = 18,
-	HitMode = "Sword", HitSize = 14.4,
-	KARange = 18, KATargets = 3, KASwing = false,
+	-- combat
+	KARange = 18, KATargets = 3, KAHold = false, KAEquip = true, KASort = "Distance",
+	CPS = 9, ACHold = true, ACForce = true, ACRange = 14, ACEquip = true,
+	ReachRange = 18, HitMode = "Player", HitSize = 8,
 	VelH = 0, VelV = 0,
-	BAExpand = 1, BATower = true, BASwitch = false,
+	-- movement
+	Speed = 23, JumpPower = 42, ExtraJumps = 1,
+	-- bedwars
+	BAExpand = 1, BATower = true, BASwitch = true,
 	PickupRange = 10,
 }
 
---// BedWars modules
-local BW = {ready = false}
-local state = {items = {}, hotbar = {}, hotbarSlot = 0, hand = {toolType = "", amount = 0}}
+--// BedWars optional modules
+local BW = {status = {}}
 
-local function try(f) local ok, r = pcall(f) return ok and r or nil end
-
-local function loadBW()
-	local Knit, t = nil, tick()
-	repeat
-		local ok, r = pcall(function() return debug.getupvalue(require(lplr.PlayerScripts.TS.knit).setup, 9) end)
-		if ok and r then Knit = r break end
-		task.wait(0.2)
-	until tick() - t > 30
-	if not Knit then return end
-	t = tick()
-	repeat task.wait(0.2) until try(function() return debug.getupvalue(Knit.Start, 1) end) or tick() - t > 30
-
-	local nm = RS:WaitForChild("rbxts_include", 10) and RS.rbxts_include:WaitForChild("node_modules", 10)
-	BW.Knit = Knit
-	BW.ItemMeta = try(function() return debug.getupvalue(require(RS.TS.item["item-meta"]).getItemMeta, 1) end)
+local function loadModules()
+	local nm = try(function() return RS:WaitForChild("rbxts_include", 10):WaitForChild("node_modules", 10) end)
+	local imod = try(function() return require(RS.TS.item["item-meta"]) end)
+	if imod then
+		local tbl = try(function() return debug.getupvalue(imod.getItemMeta, 1) end)
+		if type(tbl) == "table" then BW.ItemMeta = tbl else BW.ItemMetaFn = imod.getItemMeta end
+	end
 	BW.Store = try(function() return require(lplr.PlayerScripts.TS.ui.store).ClientStore end)
 	BW.CombatConstant = try(function() return require(RS.TS.combat["combat-constant"]).CombatConstant end)
-	BW.BlockController = try(function() return require(nm["@easy-games"]["block-engine"].out).BlockEngine end)
-	BW.BlockPlacer = try(function() return require(nm["@easy-games"]["block-engine"].out.client.placement["block-placer"]).BlockPlacer end)
+	if nm then
+		BW.BlockController = try(function() return require(nm["@easy-games"]["block-engine"].out).BlockEngine end)
+		BW.BlockPlacer = try(function() return require(nm["@easy-games"]["block-engine"].out.client.placement["block-placer"]).BlockPlacer end)
+	end
 	BW.BlockEngine = try(function() return require(lplr.PlayerScripts.TS.lib["block-engine"]["client-block-engine"]).ClientBlockEngine end)
-	BW.Sword = Knit.Controllers and Knit.Controllers.SwordController
-
 	if BW.BlockPlacer and BW.BlockEngine then
 		BW.placer = try(function() return BW.BlockPlacer.new(BW.BlockEngine, "wool_white") end)
 	end
+end
 
-	if BW.Store then
-		local function update(new, old)
-			if new.Inventory ~= old.Inventory then
-				local inv = new.Inventory and new.Inventory.observedInventory
-				if inv and inv.inventory then
-					state.items = inv.inventory.items or {}
-					state.hotbar = inv.hotbar or {}
-					state.hotbarSlot = inv.hotbarSlot or 0
-					local hand, tt = inv.inventory.hand, ""
-					if hand and hand.itemType then
-						local meta = BW.ItemMeta and BW.ItemMeta[hand.itemType]
-						tt = meta and (meta.sword and "sword" or meta.block and "block") or (hand.itemType:find("bow") and "bow") or ""
-					end
-					state.hand = {tool = hand and hand.tool, amount = hand and hand.amount or 0, toolType = tt, itemType = hand and hand.tool and hand.tool.Name}
-				end
+local function findKnit()
+	local mod = try(function() return require(lplr.PlayerScripts.TS.knit) end)
+	if type(mod) == "table" then
+		if rawget(mod, "Controllers") then return mod end
+		if mod.setup then
+			for i = 1, 30 do
+				local ok, v = pcall(debug.getupvalue, mod.setup, i)
+				if ok and type(v) == "table" and rawget(v, "Controllers") then return v end
 			end
 		end
-		local conn = BW.Store.changed:connect(update)
-		rootMaid:Add(function() pcall(function() conn:disconnect() end) end)
-		pcall(update, BW.Store:getState(), {})
 	end
-	BW.ready = BW.Store ~= nil and BW.ItemMeta ~= nil
+	if getgc then
+		return try(function()
+			for _, v in getgc(true) do
+				if type(v) == "table" and rawget(v, "Controllers") and rawget(v, "Start") then return v end
+			end
+		end)
+	end
 end
+
+local function loadKnit()
+	local t, Knit = tick(), nil
+	repeat
+		Knit = findKnit()
+		if Knit then break end
+		task.wait(0.5)
+	until tick() - t > 25
+	if not Knit then return end
+	t = tick()
+	repeat task.wait(0.3) until try(function() return Knit.Controllers.SwordController end) or tick() - t > 25
+	BW.Knit = Knit
+	BW.Sword = try(function() return Knit.Controllers.SwordController end)
+	BW.Sprint = try(function() return Knit.Controllers.SprintController end)
+end
+
+local function statusText()
+	local function m(v) return v and "OK" or "X" end
+	return string.format("Knit:%s Sword:%s Meta:%s Store:%s Blocks:%s Placer:%s Reach:%s | SwordHit:%s SetInvItem:%s",
+		m(BW.Knit), m(BW.Sword), m(BW.ItemMeta or BW.ItemMetaFn), m(BW.Store), m(BW.BlockController), m(BW.placer), m(BW.CombatConstant),
+		m(RS:FindFirstChild("SwordHit", true)), m(RS:FindFirstChild("SetInvItem", true)))
+end
+
 task.spawn(function()
-	local ok, err = pcall(loadBW)
-	if not ok then warn("[BWLite] BedWars init error: " .. tostring(err)) end
-	if not BW.ready then notify("BedWars Lite", "BedWars modules unavailable. Only ESP will work.", 6) end
+	pcall(loadModules)
+	notify("BedWars Lite", "Basic features ready. Loading game modules...", 3)
+	pcall(loadKnit)
+	notify("BedWars Lite", statusText(), 8)
 end)
 
---// Remote helper (no throttle, no hooks)
+--// Remotes (found by name, no throttle/hook)
 local remoteCache, missing = {}, {}
 local function findRemote(name)
 	local r = remoteCache[name]
@@ -146,6 +160,91 @@ local function fire(name, ...)
 	return true
 end
 
+--// Item helpers (replicated data only)
+local function meta(name)
+	if BW.ItemMeta then return BW.ItemMeta[name] end
+	if BW.ItemMetaFn then local ok, r = pcall(BW.ItemMetaFn, name) return ok and r or nil end
+end
+local SWORD_RANK = {wood = 1, stone = 2, iron = 3, diamond = 4, emerald = 5}
+local function isSword(n)
+	local m = meta(n)
+	if m then return m.sword ~= nil end
+	return n:find("sword") ~= nil or n:find("_dao") ~= nil or n:find("scythe") ~= nil
+end
+local function swordScore(n)
+	local m = meta(n)
+	if m and m.sword then return m.sword.baseDamage or m.sword.damage or 1 end
+	for k, v in SWORD_RANK do if n:find(k) then return v * 10 end end
+	return 1
+end
+local BLOCK_HINT = {"wool", "clay", "plank", "stone_brick", "obsidian", "ceramic", "glass", "blast", "bedrock"}
+local function isBlock(n)
+	local m = meta(n)
+	if m then return m.block ~= nil end
+	for _, k in BLOCK_HINT do if n:find(k) then return true end end
+	return false
+end
+
+local function invItems()
+	local out = {}
+	local c = lplr.Character
+	local f = c and c:FindFirstChild("InventoryFolder")
+	f = f and f.Value
+	if typeof(f) == "Instance" then
+		for _, v in f:GetChildren() do
+			if not v:GetAttribute("CustomSpawned") then
+				out[#out + 1] = {tool = v, itemType = v.Name, amount = v:GetAttribute("Amount") or 1}
+			end
+		end
+	end
+	return out
+end
+local function handTool()
+	local c = lplr.Character
+	local h = c and c:FindFirstChild("HandInvItem")
+	local v = h and h.Value
+	if typeof(v) == "Instance" then return v end
+end
+local function bestSword()
+	local best, score = nil, -1
+	for _, it in invItems() do
+		if isSword(it.itemType) then
+			local s = swordScore(it.itemType)
+			if s > score then best, score = it, s end
+		end
+	end
+	return best
+end
+local function bestBlock()
+	local best
+	for _, it in invItems() do
+		if isBlock(it.itemType) and (not best or (it.itemType:find("wool") and not best.itemType:find("wool")) or (it.amount > best.amount and (it.itemType:find("wool") ~= nil) == (best.itemType:find("wool") ~= nil))) then
+			best = it
+		end
+	end
+	return best
+end
+
+local lastEquip = 0
+local function equip(item)
+	if not item or tick() - lastEquip < 0.25 then return end
+	lastEquip = tick()
+	local slot
+	if BW.Store then
+		pcall(function()
+			local inv = BW.Store:getState().Inventory.observedInventory
+			for i, s in inv.hotbar do
+				if s.item and s.item.itemType == item.itemType then slot = i - 1 break end
+			end
+		end)
+	end
+	if slot then
+		local ok = pcall(function() BW.Store:dispatch({type = "InventorySelectHotbarSlot", slot = slot}) end)
+		if ok then return end
+	end
+	fire("SetInvItem", {hand = item.tool})
+end
+
 --// Entities
 local function enemies()
 	local list, myTeam = {}, lplr:GetAttribute("Team")
@@ -155,13 +254,12 @@ local function enemies()
 			local root = c and c:FindFirstChild("HumanoidRootPart")
 			local hum = c and c:FindFirstChildOfClass("Humanoid")
 			if root and hum and (c:GetAttribute("Health") or hum.Health) > 0 then
-				list[#list + 1] = {Player = p, Character = c, Root = root, Humanoid = hum, Enemy = p:GetAttribute("Team") ~= myTeam}
+				list[#list + 1] = {Player = p, Character = c, Root = root, Humanoid = hum, Health = c:GetAttribute("Health") or hum.Health, Enemy = p:GetAttribute("Team") ~= myTeam}
 			end
 		end
 	end
 	return list
 end
-
 local function myParts()
 	local c = lplr.Character
 	local root = c and c:FindFirstChild("HumanoidRootPart")
@@ -169,14 +267,85 @@ local function myParts()
 	if root and hum and hum.Health > 0 then return c, root, hum end
 end
 
+--// Attack core (shared by Killaura and AutoClicker)
+local warnedHit = false
+local lastEffect = 0
+local function sendHit(tool, e, selfpos)
+	local delta = e.Root.Position - selfpos
+	if delta.Magnitude < 0.01 then return end
+	local dir = delta.Unit
+	local pos = selfpos + dir * math.max(delta.Magnitude - 14.399, 0)
+	if BW.Sword then pcall(function() BW.Sword.lastAttack = WS:GetServerTimeNow() end) end
+	local sent = fire("SwordHit", {
+		weapon = tool,
+		entityInstance = e.Character,
+		chargedAttack = {chargeRatio = 0},
+		validate = {
+			raycast = {cameraPosition = {value = pos}, cursorDirection = {value = dir}},
+			targetPosition = {value = e.Root.Position},
+			selfPosition = {value = pos}
+		}
+	})
+	if not sent and not warnedHit then
+		warnedHit = true
+		notify("Attack", "SwordHit remote not found in this server.", 5)
+	end
+end
+
+local function attackNearby(range, maxTargets, sortMode)
+	local _, root = myParts()
+	local tool = handTool()
+	if not root or not tool or not isSword(tool.Name) then return 0 end
+	local selfpos, targets = root.Position, {}
+	for _, e in enemies() do
+		local d = (e.Root.Position - selfpos).Magnitude
+		if e.Enemy and d <= range then e.dist = d targets[#targets + 1] = e end
+	end
+	if sortMode == "Health" then
+		table.sort(targets, function(a, b) return a.Health < b.Health end)
+	else
+		table.sort(targets, function(a, b) return a.dist < b.dist end)
+	end
+	local n = math.min(#targets, maxTargets)
+	for i = 1, n do sendHit(tool, targets[i], selfpos) end
+	if n > 0 and BW.Sword and tick() - lastEffect > 0.25 then
+		lastEffect = tick()
+		local m = meta(tool.Name)
+		if m then pcall(function() BW.Sword:playSwordEffect(m, false) end) end
+	end
+	return n
+end
+
+local function ensureSword()
+	local tool = handTool()
+	if tool and isSword(tool.Name) then return true end
+	equip(bestSword())
+	return false
+end
+
+--// Global attack-held tracking (PC mouse + mobile attack button)
+local attackHeld = false
+rootMaid:Add(UIS.InputBegan:Connect(function(i, gp)
+	if not gp and i.UserInputType == Enum.UserInputType.MouseButton1 then attackHeld = true end
+end))
+rootMaid:Add(UIS.InputEnded:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.MouseButton1 then attackHeld = false end
+end))
+task.spawn(function()
+	local btn = try(function() return lplr:WaitForChild("PlayerGui"):WaitForChild("MobileUI", 15):WaitForChild("2", 5) end)
+	if btn then
+		rootMaid:Add(btn.MouseButton1Down:Connect(function() attackHeld = true end))
+		rootMaid:Add(btn.MouseButton1Up:Connect(function() attackHeld = false end))
+	end
+end)
+
 --// Feature framework
 local features = {}
-local function feature(name, needsBW, start, stop)
+local function feature(name, start, stop)
 	local f = {name = name, on = false}
 	function f.set(v)
 		if f.on == v then return end
 		if v then
-			if needsBW and not BW.ready then notify(name, "BedWars modules not ready.", 4) return end
 			f.on, f.maid = true, newMaid()
 			local ok, err = pcall(start, f)
 			if not ok then
@@ -197,7 +366,42 @@ end
 local function restart(f) if f.on then f.set(false) f.set(true) end end
 
 --// COMBAT
-local Reach = feature("Reach", true, function()
+local Aura = feature("Killaura", function(f)
+	f.maid:Add(task.spawn(function()
+		while f.on do
+			task.wait(1 / 20)
+			pcall(function()
+				if not myParts() then return end
+				if cfg.KAHold and not attackHeld then return end
+				if cfg.KAEquip and not ensureSword() then return end
+				attackNearby(cfg.KARange, cfg.KATargets, cfg.KASort)
+			end)
+		end
+	end))
+end)
+
+local AutoClick = feature("AutoClicker", function(f)
+	f.maid:Add(task.spawn(function()
+		while f.on do
+			task.wait(1 / math.max(cfg.CPS + math.random(-1, 1), 1))
+			pcall(function()
+				if not myParts() or UIS:GetFocusedTextBox() then return end
+				if cfg.ACHold and not attackHeld then return end
+				if cfg.ACEquip and not ensureSword() then return end
+				local tool = handTool()
+				if not tool or not isSword(tool.Name) then return end
+				if cfg.ACForce or not (BW.Sword and BW.Sword.swingSwordAtMouse) then
+					attackNearby(cfg.ACRange, 1, "Distance")
+				else
+					BW.Sword:swingSwordAtMouse()
+				end
+			end)
+		end
+	end))
+end)
+
+local Reach = feature("Reach", function()
+	if not BW.CombatConstant then error("CombatConstant module not found") end
 	BW.CombatConstant.RAYCAST_SWORD_CHARACTER_DISTANCE = cfg.ReachRange + 2
 end, function()
 	if BW.CombatConstant then BW.CombatConstant.RAYCAST_SWORD_CHARACTER_DISTANCE = 14.4 end
@@ -208,10 +412,12 @@ local function hbClear()
 	for _, p in hbParts do pcall(game.Destroy, p) end
 	table.clear(hbParts)
 end
-local function hbSword(v) if BW.Sword then pcall(debug.setconstant, BW.Sword.swingSwordInRegion, 6, v) end end
-
-local Hit = feature("HitBoxes", true, function(f)
+local function hbSword(v)
+	if BW.Sword then pcall(debug.setconstant, BW.Sword.swingSwordInRegion, 6, v) end
+end
+local Hit = feature("HitBoxes", function(f)
 	if cfg.HitMode == "Sword" then
+		if not BW.Sword then error("SwordController unavailable, use Player mode") end
 		hbSword(cfg.HitSize / 3)
 		return
 	end
@@ -252,53 +458,9 @@ end, function()
 	hbClear()
 end)
 
-local lastEffect = 0
-local Aura = feature("Killaura", true, function(f)
-	f.maid:Add(task.spawn(function()
-		while f.on do
-			task.wait(1 / 20)
-			pcall(function()
-				local _, root, hum = myParts()
-				local hand = state.hand
-				if not root or hand.toolType ~= "sword" or not hand.tool then return end
-				if cfg.KASwing and not UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then return end
-				local selfpos, targets = root.Position, {}
-				for _, e in enemies() do
-					local d = (e.Root.Position - selfpos).Magnitude
-					if e.Enemy and d <= cfg.KARange and d > 0 then
-						e.dist = d
-						targets[#targets + 1] = e
-					end
-				end
-				table.sort(targets, function(a, b) return a.dist < b.dist end)
-				for i = 1, math.min(#targets, cfg.KATargets) do
-					local e = targets[i]
-					local delta = e.Root.Position - selfpos
-					local dir = delta.Unit
-					local pos = selfpos + dir * math.max(delta.Magnitude - 14.399, 0)
-					pcall(function() BW.Sword.lastAttack = WS:GetServerTimeNow() end)
-					fire("SwordHit", {
-						weapon = hand.tool,
-						entityInstance = e.Character,
-						chargedAttack = {chargeRatio = 0},
-						validate = {
-							raycast = {cameraPosition = {value = pos}, cursorDirection = {value = dir}},
-							targetPosition = {value = e.Root.Position},
-							selfPosition = {value = pos}
-						}
-					})
-				end
-				if #targets > 0 and tick() - lastEffect > 0.25 then
-					lastEffect = tick()
-					pcall(BW.Sword.playSwordEffect, BW.Sword, BW.ItemMeta[hand.tool.Name], false)
-				end
-			end)
-		end
-	end))
-end)
-
-local Vel = feature("Velocity", true, function(f)
-	local KU = require(RS.TS.damage["knockback-util"]).KnockbackUtil
+local Vel = feature("Velocity", function(f)
+	local KU = try(function() return require(RS.TS.damage["knockback-util"]).KnockbackUtil end)
+	if not KU then error("KnockbackUtil module not found") end
 	local old = KU.applyKnockback
 	KU.applyKnockback = function(root, mass, dir, knockback, ...)
 		if cfg.VelH == 0 and cfg.VelV == 0 then return end
@@ -310,7 +472,86 @@ local Vel = feature("Velocity", true, function(f)
 	f.maid:Add(function() KU.applyKnockback = old end)
 end)
 
---// ESP (Box / Line / Skeleton / Hologram / Info) -- independent styles, single render loop
+--// MOVEMENT
+local function baseSpeed()
+	local sc = BW.Sprint
+	if sc then
+		local ok, r = pcall(function()
+			local multi, increase, modifiers = 0, true, sc:getMovementStatusModifier():getModifiers()
+			for v in modifiers do
+				local val = v.constantSpeedMultiplier or 0
+				if val > math.max(multi, 1) then increase = false multi = val - (0.06 * math.round(val)) end
+			end
+			for v in modifiers do multi += math.max((v.moveSpeedMultiplier or 0) - 1, 0) end
+			if multi > 0 and increase then multi += 0.16 + (0.02 * math.round(multi)) end
+			return 20 * (multi + 1)
+		end)
+		if ok and r then return r end
+	end
+	return 20
+end
+
+local Speed = feature("Speed", function(f)
+	f.maid:Add(Run.PreSimulation:Connect(function(dt)
+		local _, root, hum = myParts()
+		if not root then return end
+		if hum:GetState() == Enum.HumanoidStateType.Climbing then return end
+		local move = hum.MoveDirection
+		if move.Magnitude < 0.1 then return end
+		local base = baseSpeed()
+		root.CFrame += move * math.max(cfg.Speed - base, 0) * dt
+		root.AssemblyLinearVelocity = move * base + Vector3.new(0, root.AssemblyLinearVelocity.Y, 0)
+	end))
+end)
+
+-- Infinite Jump / Double Jump share one JumpRequest connection
+local jumpFlags, jumpConn, airJumps = {inf = false, dbl = false}, nil, 0
+local function onJump()
+	local _, root, hum = myParts()
+	if not root then return end
+	if hum.FloorMaterial ~= Enum.Material.Air then airJumps = 0 return end
+	if jumpFlags.inf or (jumpFlags.dbl and airJumps < cfg.ExtraJumps) then
+		airJumps += 1
+		local v = root.AssemblyLinearVelocity
+		root.AssemblyLinearVelocity = Vector3.new(v.X, cfg.JumpPower, v.Z)
+		hum:ChangeState(Enum.HumanoidStateType.Jumping)
+	end
+end
+local function jumpRefresh()
+	local any = jumpFlags.inf or jumpFlags.dbl
+	if any and not jumpConn then
+		jumpConn = UIS.JumpRequest:Connect(function() pcall(onJump) end)
+	elseif not any and jumpConn then
+		jumpConn:Disconnect()
+		jumpConn = nil
+	end
+end
+rootMaid:Add(function() if jumpConn then jumpConn:Disconnect() jumpConn = nil end end)
+
+local NoFall = feature("NoFall", function(f)
+	local tracked = 0
+	f.maid:Add(Run.PreSimulation:Connect(function()
+		local _, root, hum = myParts()
+		if not root then return end
+		tracked = hum.FloorMaterial ~= Enum.Material.Air and 0 or math.min(tracked, root.AssemblyLinearVelocity.Y)
+		if tracked < -85 then hum:ChangeState(Enum.HumanoidStateType.Landed) tracked = 0 end
+	end))
+end)
+
+local AutoSprint = feature("AutoSprint", function(f)
+	local sc = BW.Sprint
+	if not sc then error("SprintController unavailable") end
+	local old = sc.stopSprinting
+	sc.stopSprinting = function(...)
+		local r = old(...)
+		sc:startSprinting()
+		return r
+	end
+	f.maid:Add(function() sc.stopSprinting = old pcall(function() sc:stopSprinting() end) end)
+	pcall(function() sc:stopSprinting() end)
+end)
+
+--// ESP (Box / Line / Skeleton / Hologram / Info)
 local ESP = {Box = false, Line = false, Skel = false, Holo = false, Info = false, Allies = false, Max = 600, Color = Color3.fromRGB(255, 70, 70)}
 local drawOK = pcall(function() Drawing.new("Line"):Remove() end)
 
@@ -378,7 +619,6 @@ local function espStep()
 		local dist = (camPos - root.Position).Magnitude
 		local col = ESP.Color
 
-		-- Hologram (Highlight based, independent of Drawing)
 		if ESP.Holo then
 			if not c.holo then
 				local h = Instance.new("Highlight")
@@ -482,7 +722,6 @@ rootMaid:Add(function()
 	if espConn then espConn:Disconnect() espConn = nil end
 	espClear()
 end)
-
 local function espToggle(key, label, needsDraw)
 	return function(v)
 		if v and needsDraw and not drawOK then notify(label, "Drawing API not supported by this executor.", 4) end
@@ -492,14 +731,12 @@ local function espToggle(key, label, needsDraw)
 end
 
 --// BEDWARS
--- Bed ESP
 local bedFolder = Instance.new("Folder")
 bedFolder.Name = "BWL_Beds"
 bedFolder.Parent = (gethui and gethui()) or CoreGui
 rootMaid:Add(bedFolder)
 local bedRefs = {}
-
-local BedESP = feature("Bed ESP", false, function(f)
+local BedESP = feature("Bed ESP", function(f)
 	local function add(bed)
 		if bedRefs[bed] or not f.on then return end
 		local folder = Instance.new("Folder")
@@ -547,36 +784,23 @@ local function hasAdjacent(pos)
 	return false
 end
 
-local lastSwitch, placedAt = 0, {}
-local function currentBlock()
-	local hand = state.hand
-	if hand.toolType == "block" and hand.tool then return hand.tool.Name end
-	if cfg.BASwitch and tick() - lastSwitch > 0.3 then
-		lastSwitch = tick()
-		for _, item in state.items do
-			local meta = BW.ItemMeta[item.itemType]
-			if meta and meta.block then
-				for i, slot in state.hotbar do
-					if slot.item and slot.item.itemType == item.itemType then
-						pcall(function() BW.Store:dispatch({type = "InventorySelectHotbarSlot", slot = i - 1}) end)
-						return nil
-					end
-				end
-			end
-		end
+local placedAt = {}
+local Bridge = feature("Bridge Assist", function(f)
+	if not (BW.placer and BW.BlockController) then
+		error("Block modules not loaded (" .. statusText() .. ")")
 	end
-end
-
-local Bridge = feature("Bridge Assist", true, function(f)
-	if not BW.placer or not BW.BlockController then error("Block placement modules unavailable") end
 	f.maid:Add(task.spawn(function()
 		while f.on do
 			task.wait(0.03)
 			pcall(function()
 				local _, root, hum = myParts()
 				if not root then return end
-				local block = currentBlock()
-				if not block then return end
+				local tool = handTool()
+				local blockName = tool and isBlock(tool.Name) and tool.Name or nil
+				if not blockName then
+					if cfg.BASwitch then equip(bestBlock()) end
+					return
+				end
 				local typing = UIS:GetFocusedTextBox() ~= nil
 				local tower = cfg.BATower and not typing and UIS:IsKeyDown(Enum.KeyCode.Space)
 				local move = hum.MoveDirection
@@ -584,28 +808,28 @@ local Bridge = feature("Bridge Assist", true, function(f)
 				if tower then
 					root.AssemblyLinearVelocity = Vector3.new(root.AssemblyLinearVelocity.X, 38, root.AssemblyLinearVelocity.Z)
 				end
+				local below = hum.HipHeight + root.Size.Y / 2 + 1.5 -- distance from root to the centre of the block under your feet
 				for i = cfg.BAExpand, 1, -1 do
-					local pos = roundPos(root.Position - Vector3.new(0, hum.HipHeight + 1.5, 0) + move * (i * 3))
+					local pos = roundPos(root.Position - Vector3.new(0, below, 0) + move * (i * 3))
 					local existing, bp = getPlaced(pos)
 					if not existing then
 						local wp = bp * 3
 						if hasAdjacent(wp) and tick() - (placedAt[wp] or 0) > 0.15 then
 							placedAt[wp] = tick()
 							task.spawn(function()
-								BW.placer.blockType = block
+								BW.placer.blockType = blockName
 								pcall(BW.placer.placeBlock, BW.placer, bp)
 							end)
 						end
 					end
 				end
-				if next(placedAt) and math.random() < 0.02 then table.clear(placedAt) end
+				if math.random() < 0.02 then table.clear(placedAt) end
 			end)
 		end
 	end))
 end, function() table.clear(placedAt) end)
 
--- Pickup Range
-local Pickup = feature("Pickup Range", false, function(f)
+local Pickup = feature("Pickup Range", function(f)
 	f.maid:Add(task.spawn(function()
 		while f.on do
 			task.wait(0.15)
@@ -623,8 +847,7 @@ local Pickup = feature("Pickup Range", false, function(f)
 	end))
 end)
 
--- Anti-AFK
-local AntiAFK = feature("Anti-AFK", false, function(f)
+local AntiAFK = feature("Anti-AFK", function(f)
 	local VU = svc("VirtualUser")
 	f.maid:Add(lplr.Idled:Connect(function()
 		VU:CaptureController()
@@ -644,26 +867,45 @@ local Window = WindUI:CreateWindow({
 pcall(function() Window:SetToggleKey(Enum.KeyCode.RightShift) end)
 
 local function T(tab, title, f) tab:Toggle({Title = title, Value = false, Default = false, Callback = function(v) f.set(v) end}) end
+local function C(tab, title, def, cb) tab:Toggle({Title = title, Value = def, Default = def, Callback = cb}) end
 local function S(tab, title, min, max, def, cb, step)
 	tab:Slider({Title = title, Step = step or 1, Value = {Min = min, Max = max, Default = def}, Callback = cb})
 end
 
 local Combat = Window:Tab({Title = "Combat", Icon = "swords"})
+T(Combat, "Killaura (Auto Kill)", Aura)
+S(Combat, "Aura Range", 1, 30, cfg.KARange, function(v) cfg.KARange = v end)
+S(Combat, "Aura Max Targets", 1, 5, cfg.KATargets, function(v) cfg.KATargets = v end)
+Combat:Dropdown({Title = "Aura Target Priority", Values = {"Distance", "Health"}, Value = "Distance", Callback = function(v) cfg.KASort = v end})
+C(Combat, "Aura: auto equip sword", cfg.KAEquip, function(v) cfg.KAEquip = v end)
+C(Combat, "Aura: only while holding attack", cfg.KAHold, function(v) cfg.KAHold = v end)
+T(Combat, "AutoClicker (auto hit)", AutoClick)
+S(Combat, "Clicker CPS", 1, 20, cfg.CPS, function(v) cfg.CPS = v end)
+S(Combat, "Clicker Range", 3, 18, cfg.ACRange, function(v) cfg.ACRange = v end)
+C(Combat, "Clicker: hold attack to click", cfg.ACHold, function(v) cfg.ACHold = v end)
+C(Combat, "Clicker: guaranteed hit (nearest enemy)", cfg.ACForce, function(v) cfg.ACForce = v end)
+C(Combat, "Clicker: auto equip sword", cfg.ACEquip, function(v) cfg.ACEquip = v end)
 T(Combat, "Reach", Reach)
 S(Combat, "Reach Range", 1, 18, cfg.ReachRange, function(v) cfg.ReachRange = v restart(Reach) end)
 T(Combat, "HitBoxes", Hit)
-Combat:Dropdown({Title = "HitBox Mode", Values = {"Sword", "Player"}, Value = "Sword", Callback = function(v) cfg.HitMode = v restart(Hit) end})
+Combat:Dropdown({Title = "HitBox Mode", Values = {"Player", "Sword"}, Value = "Player", Callback = function(v) cfg.HitMode = v restart(Hit) end})
 S(Combat, "HitBox Size", 1, 14.4, cfg.HitSize, function(v)
 	cfg.HitSize = v
 	if Hit.on and cfg.HitMode == "Sword" then hbSword(v / 3) end
 end, 0.1)
-T(Combat, "Killaura (sword in hand)", Aura)
-S(Combat, "Aura Range", 1, 30, cfg.KARange, function(v) cfg.KARange = v end)
-S(Combat, "Aura Max Targets", 1, 5, cfg.KATargets, function(v) cfg.KATargets = v end)
-Combat:Toggle({Title = "Aura: only while swinging", Value = false, Default = false, Callback = function(v) cfg.KASwing = v end})
-T(Combat, "Velocity", Vel)
+T(Combat, "Velocity (anti-knockback)", Vel)
 S(Combat, "Velocity Horizontal %", 0, 100, cfg.VelH, function(v) cfg.VelH = v end)
 S(Combat, "Velocity Vertical %", 0, 100, cfg.VelV, function(v) cfg.VelV = v end)
+
+local Move = Window:Tab({Title = "Movement", Icon = "zap"})
+T(Move, "Speed", Speed)
+S(Move, "Speed Value", 1, 40, cfg.Speed, function(v) cfg.Speed = v end)
+Move:Toggle({Title = "Infinite Jump", Value = false, Default = false, Callback = function(v) jumpFlags.inf = v jumpRefresh() end})
+Move:Toggle({Title = "Double Jump", Value = false, Default = false, Callback = function(v) jumpFlags.dbl = v jumpRefresh() end})
+S(Move, "Extra Jumps (Double Jump)", 1, 5, cfg.ExtraJumps, function(v) cfg.ExtraJumps = v end)
+S(Move, "Air Jump Power", 20, 80, cfg.JumpPower, function(v) cfg.JumpPower = v end)
+T(Move, "NoFall", NoFall)
+T(Move, "Auto Sprint", AutoSprint)
 
 local Visuals = Window:Tab({Title = "ESP", Icon = "eye"})
 Visuals:Toggle({Title = "Box ESP (box + health bar)", Value = false, Default = false, Callback = espToggle("Box", "Box ESP", true)})
@@ -678,17 +920,20 @@ Visuals:Colorpicker({Title = "ESP Color", Default = ESP.Color, Callback = functi
 local Game = Window:Tab({Title = "BedWars", Icon = "bed"})
 T(Game, "Bridge Assist", Bridge)
 S(Game, "Bridge Expand", 1, 3, cfg.BAExpand, function(v) cfg.BAExpand = v end)
-Game:Toggle({Title = "Bridge: Tower (hold Space)", Value = true, Default = true, Callback = function(v) cfg.BATower = v end})
-Game:Toggle({Title = "Bridge: Auto-select block", Value = false, Default = false, Callback = function(v) cfg.BASwitch = v end})
+C(Game, "Bridge: Tower (hold Space)", cfg.BATower, function(v) cfg.BATower = v end)
+C(Game, "Bridge: auto-select block", cfg.BASwitch, function(v) cfg.BASwitch = v end)
 T(Game, "Bed ESP", BedESP)
 T(Game, "Pickup Range", Pickup)
 S(Game, "Pickup Distance", 1, 10, cfg.PickupRange, function(v) cfg.PickupRange = v end)
 T(Game, "Anti-AFK", AntiAFK)
 
 local Settings = Window:Tab({Title = "Settings", Icon = "settings"})
+Settings:Button({Title = "Show module status", Callback = function() notify("Status", statusText(), 10) print("[BWLite] " .. statusText()) end})
 
 local function unload()
 	for _, f in features do f.set(false) end
+	jumpFlags.inf, jumpFlags.dbl = false, false
+	jumpRefresh()
 	ESP.Box, ESP.Line, ESP.Skel, ESP.Holo, ESP.Info = false, false, false, false, false
 	espRefresh()
 	rootMaid:Clean()
@@ -699,4 +944,4 @@ Settings:Button({Title = "Unload script", Callback = unload})
 shared.BWLite = {Unload = unload}
 
 pcall(function() Window:SelectTab(1) end)
-notify("BedWars Lite", "Loaded. Toggle menu: RightShift.", 4)
+notify("BedWars Lite v2", "Loaded. Toggle menu: RightShift.", 4)
