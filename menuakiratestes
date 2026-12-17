@@ -1,693 +1,947 @@
 --[[
-    Drone | by Angel
-    Script local. O item e o drone aparecem só pra quem executou.
+        BedWars Lite v2  |  Author: ANGEL
+        UI: WindUI (Footagesus) https://github.com/Footagesus/WindUI
+        BedWars access adapted from VapeVoidware/VWRewrite (games/6872274481.lua) - check its license before redistributing.
+
+        v2 changes (why v1 did nothing):
+         - v1 required Knit + debug.getupvalue to load before ANY combat/assist feature could start. On executors with a limited
+           debug library (most mobile ones) that never finished, so every feature refused to enable.
+         - Now the essentials use only replicated data: character.HandInvItem (hand), character.InventoryFolder (items),
+           RemoteEvents found by name (SwordHit / SetInvItem / PickupItemDrop). Knit/SwordController are optional extras.
+         - Bridge Assist fixed: the block row under your feet was computed 1 stud too high (missing root half-height).
+         - Item switching = the game's own hotbar dispatch, or the SetInvItem remote. No fake accessories / GUI edits.
 ]]
 
-local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
-local TweenService = game:GetService("TweenService")
-local UIS = game:GetService("UserInputService")
+--// Services
+local cloneref = cloneref or function(o) return o end
+local function svc(n) return cloneref(game:GetService(n)) end
+local Players, RS, Run, UIS, CS, WS, CoreGui = svc("Players"), svc("ReplicatedStorage"), svc("RunService"), svc("UserInputService"), svc("CollectionService"), svc("Workspace"), svc("CoreGui")
+local lplr = Players.LocalPlayer
 
-local player = Players.LocalPlayer
-local env = (getgenv and getgenv()) or _G
+if shared.BWLite and shared.BWLite.Unload then pcall(shared.BWLite.Unload) end
 
-local TAG = "DroneByAngel"
-local STEP = TAG .. "_Step"
-local SIZE_FILE = "DroneAngel_tamanho.txt"
-local HOTBAR_SLOTS = 6
+--// Maid
+local function newMaid()
+        local m = {tasks = {}}
+        function m:Add(t) table.insert(self.tasks, t) return t end
+        function m:Clean()
+                for _, t in self.tasks do
+                        local ty = typeof(t)
+                        if ty == "RBXScriptConnection" then t:Disconnect()
+                        elseif ty == "Instance" then pcall(game.Destroy, t)
+                        elseif ty == "function" then pcall(t)
+                        elseif ty == "thread" then pcall(task.cancel, t) end
+                end
+                table.clear(self.tasks)
+        end
+        return m
+end
+local rootMaid = newMaid()
 
-local MODES = {
-    { name = "Lento", speed = 22, climb = 14 },
-    { name = "Normal", speed = 45, climb = 26 },
-    { name = "Rápido", speed = 72, climb = 40 },
+--// WindUI
+local okUI, WindUI = pcall(function()
+        return loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
+end)
+if not okUI or not WindUI then warn("[BWLite] Failed to load WindUI: " .. tostring(WindUI)) return end
+
+local function notify(title, content, dur)
+        pcall(function() WindUI:Notify({Title = title, Content = content, Duration = dur or 4}) end)
+end
+local function try(f) local ok, r = pcall(f) return ok and r or nil end
+
+--// Config
+local cfg = {
+        -- combat
+        KARange = 18, KATargets = 3, KAHold = false, KAEquip = true, KASort = "Distance",
+        CPS = 9, ACHold = true, ACForce = true, ACRange = 14, ACEquip = true,
+        ReachRange = 18, HitMode = "Player", HitSize = 8,
+        VelH = 0, VelV = 0,
+        -- movement
+        Speed = 23, JumpPower = 42, ExtraJumps = 1,
+        -- bedwars
+        BAExpand = 1, BATower = true, BASwitch = true,
+        PickupRange = 10,
 }
 
-local COLOR = {
-    carbon = Color3.fromRGB(21, 22, 24),
-    graphite = Color3.fromRGB(47, 49, 53),
-    gunmetal = Color3.fromRGB(70, 73, 78),
-    steel = Color3.fromRGB(128, 131, 137),
-    silver = Color3.fromRGB(184, 187, 192),
-    glass = Color3.fromRGB(9, 11, 16),
-    white = Color3.fromRGB(236, 238, 242),
-    dim = Color3.fromRGB(150, 153, 161),
-    red = Color3.fromRGB(255, 62, 52),
-    green = Color3.fromRGB(80, 235, 135),
-}
+--// BedWars optional modules
+local BW = {status = {}}
 
-if env.__DroneByAngel then
-    pcall(env.__DroneByAngel.Destroy)
-end
-
-local cons, toolCons, flightCons = {}, {}, {}
-local flight = nil
-local mode = 2
-local climbInput, keyUp, keyDown = 0, false, false
-local tool, ui
-
-local function disconnectAll(list)
-    for _, c in ipairs(list) do c:Disconnect() end
-    table.clear(list)
-end
-
-local function new(class, props, parent)
-    local obj = Instance.new(class)
-    for k, v in pairs(props) do obj[k] = v end
-    obj.Parent = parent
-    return obj
-end
-
-local function tween(obj, time, goal, style)
-    local t = TweenService:Create(obj, TweenInfo.new(time, style or Enum.EasingStyle.Quint), goal)
-    t:Play()
-    return t
-end
-
--- modelo -----------------------------------------------------------------
-
-local function newPart(name, size, color, material)
-    return new("Part", {
-        Name = name, Size = size, Color = color,
-        Material = material or Enum.Material.SmoothPlastic,
-        CanCollide = false, CanQuery = false, CanTouch = false,
-        Massless = true, CastShadow = size.Magnitude > 1,
-    })
-end
-
-local function weld(base, part, offset)
-    part.CFrame = base.CFrame * offset
-    return new("Weld", { Part0 = base, Part1 = part, C0 = offset }, part)
-end
-
-local function buildDrone()
-    local model = new("Model", { Name = TAG .. "_Model" })
-    local core = newPart("Core", Vector3.one, COLOR.carbon)
-    core.Transparency = 1
-    core.Anchored = true
-    core.Parent = model
-    model.PrimaryPart = core
-
-    local drone = { model = model, core = core, parts = {}, props = {}, strobes = {}, gui = nil }
-
-    local function box(base, size, offset, color, material)
-        local p = newPart("Part", size, color, material)
-        weld(base, p, offset)
-        p.Parent = model
-        table.insert(drone.parts, p)
-        return p
-    end
-
-    -- cilindro em pé por padrão; "z" deita apontando pra frente
-    local function tube(base, height, diameter, offset, color, material, axis)
-        local turn = axis == "z" and CFrame.Angles(0, math.pi / 2, 0) or CFrame.Angles(0, 0, math.pi / 2)
-        local p = box(base, Vector3.new(height, diameter, diameter), offset * turn, color, material)
-        p.Shape = Enum.PartType.Cylinder
-        return p
-    end
-
-    local function sphere(base, diameter, offset, color, material)
-        local p = box(base, Vector3.one * diameter, offset, color, material)
-        p.Shape = Enum.PartType.Ball
-        return p
-    end
-
-    local metal, plastic, neon = Enum.Material.Metal, Enum.Material.Plastic, Enum.Material.Neon
-    local glass = Enum.Material.Glass
-    local at, rot, V = CFrame.new, CFrame.Angles, Vector3.new
-
-    -- fuselagem
-    box(core, V(1.75, 0.44, 3), at(0, -0.14, 0), COLOR.carbon)
-    box(core, V(1.54, 0.34, 2.3), at(0, 0.24, 0.15), COLOR.graphite).Reflectance = 0.04
-    box(core, V(1.54, 0.24, 0.85), at(0, 0.21, -1.17) * rot(math.rad(-22), 0, 0), COLOR.graphite)
-    box(core, V(1.54, 0.24, 0.65), at(0, 0.23, 1.44) * rot(math.rad(22), 0, 0), COLOR.graphite)
-    box(core, V(1.1, 0.06, 1.2), at(0, 0.43, 0.2), COLOR.carbon).Reflectance = 0.08
-    -- saídas de ar e parafusos do topo
-    for i = 0, 4 do
-        box(core, V(0.7, 0.015, 0.045), at(0, 0.466, -0.3 + i * 0.11), COLOR.glass)
-    end
-    for _, x in ipairs({ -0.48, 0.48 }) do
-        for _, z in ipairs({ -0.32, 0.72 }) do
-            tube(core, 0.03, 0.08, at(x, 0.47, z), COLOR.steel, metal)
+local function loadModules()
+        local nm = try(function() return RS:WaitForChild("rbxts_include", 10):WaitForChild("node_modules", 10) end)
+        local imod = try(function() return require(RS.TS.item["item-meta"]) end)
+        if imod then
+                local tbl = try(function() return debug.getupvalue(imod.getItemMeta, 1) end)
+                if type(tbl) == "table" then BW.ItemMeta = tbl else BW.ItemMetaFn = imod.getItemMeta end
         end
-    end
-    for _, side in ipairs({ -1, 1 }) do
-        tube(core, 3, 0.44, at(side * 0.875, -0.14, 0), COLOR.carbon, nil, "z")
-        sphere(core, 0.44, at(side * 0.875, -0.14, -1.5), COLOR.carbon)
-        tube(core, 2.3, 0.34, at(side * 0.77, 0.24, 0.15), COLOR.graphite, nil, "z")
-        box(core, V(0.03, 0.02, 2.2), at(side * 0.57, 0.465, 0.2), COLOR.steel, metal)
-        box(core, V(0.02, 0.025, 2.7), at(side * 1.1, -0.2, 0), COLOR.steel, metal)
-        for i = 0, 5 do
-            box(core, V(0.03, 0.1, 0.06), at(side * 1.09, -0.08, -0.35 + i * 0.16), COLOR.gunmetal, metal)
+        BW.Store = try(function() return require(lplr.PlayerScripts.TS.ui.store).ClientStore end)
+        BW.CombatConstant = try(function() return require(RS.TS.combat["combat-constant"]).CombatConstant end)
+        if nm then
+                BW.BlockController = try(function() return require(nm["@easy-games"]["block-engine"].out).BlockEngine end)
+                BW.BlockPlacer = try(function() return require(nm["@easy-games"]["block-engine"].out.client.placement["block-placer"]).BlockPlacer end)
         end
-        -- antenas e trem de pouso
-        tube(core, 0.75, 0.05, at(side * 0.5, 0.75, 1.3) * rot(math.rad(18), 0, math.rad(-side * 14)), COLOR.carbon)
-        sphere(core, 0.09, at(side * 0.59, 1.1, 1.42), COLOR.gunmetal)
-        for _, z in ipairs({ -0.45, 0.95 }) do
-            box(core, V(0.09, 0.62, 0.11), at(side * 0.86, -0.62, z) * rot(0, 0, math.rad(side * 10)), COLOR.graphite, plastic)
-            tube(core, 0.22, 0.16, at(side * 0.93, -0.94, z), COLOR.gunmetal, plastic, "z")
+        BW.BlockEngine = try(function() return require(lplr.PlayerScripts.TS.lib["block-engine"]["client-block-engine"]).ClientBlockEngine end)
+        if BW.BlockPlacer and BW.BlockEngine then
+                BW.placer = try(function() return BW.BlockPlacer.new(BW.BlockEngine, "wool_white") end)
         end
-        tube(core, 2.1, 0.1, at(side * 0.93, -0.94, 0.25), COLOR.carbon, plastic, "z")
-        -- sensores e faróis frontais
-        tube(core, 0.08, 0.2, at(side * 0.45, 0.02, -1.53), COLOR.gunmetal, metal, "z")
-        tube(core, 0.09, 0.12, at(side * 0.45, 0.02, -1.54), COLOR.glass, glass, "z").Reflectance = 0.25
-        box(core, V(0.22, 0.05, 0.03), at(side * 0.7, -0.22, -1.51), COLOR.white, neon)
-    end
+end
 
-    -- GPS
-    tube(core, 0.22, 0.12, at(0, 0.56, 0.6), COLOR.gunmetal, metal)
-    tube(core, 0.1, 0.62, at(0, 0.71, 0.6), COLOR.graphite)
-    tube(core, 0.02, 0.4, at(0, 0.77, 0.6), COLOR.silver, metal)
-
-    -- gimbal e câmera
-    box(core, V(0.8, 0.12, 0.5), at(0, -0.42, -1.3), COLOR.gunmetal, metal)
-    for _, side in ipairs({ -1, 1 }) do
-        box(core, V(0.07, 0.5, 0.12), at(side * 0.36, -0.66, -1.5), COLOR.graphite, metal)
-        tube(core, 0.1, 0.17, at(side * 0.4, -0.7, -1.55) * rot(0, math.pi / 2, 0), COLOR.steel, metal, "z")
-    end
-    box(core, V(0.6, 0.46, 0.5), at(0, -0.7, -1.62), COLOR.carbon).Reflectance = 0.05
-    tube(core, 0.12, 0.44, at(0, -0.7, -1.9), COLOR.gunmetal, metal, "z")
-    tube(core, 0.05, 0.39, at(0, -0.7, -1.94), COLOR.steel, metal, "z")
-    tube(core, 0.08, 0.32, at(0, -0.7, -1.95), COLOR.glass, glass, "z").Reflectance = 0.3
-    sphere(core, 0.08, at(0.05, -0.65, -1.98), COLOR.steel, glass)
-
-    -- bateria
-    box(core, V(1.3, 0.3, 1.5), at(0, -0.49, 0.65), COLOR.graphite)
-    for i = 0, 4 do
-        box(core, V(0.9, 0.02, 0.05), at(0, -0.65, 0.2 + i * 0.22), COLOR.carbon)
-    end
-    for i = 0, 3 do
-        box(core, V(0.08, 0.05, 0.03), at(-0.3 + i * 0.2, -0.45, 1.41), COLOR.green, neon)
-    end
-
-    -- braços, motores e hélices
-    for index, yaw in ipairs({ 45, -45, 135, -135 }) do
-        local front = math.abs(yaw) < 90
-        local arm = rot(0, math.rad(yaw), 0)
-        local function on(x, y, z) return arm * at(x, y, z) end
-
-        box(core, V(0.4, 0.24, 2.7), on(0, 0, -2.35), COLOR.carbon, plastic)
-        box(core, V(0.22, 0.05, 2), on(0, 0.14, -2.45), COLOR.graphite)
-        tube(core, 2.1, 0.07, on(0.21, -0.02, -2.4), COLOR.glass, nil, "z")
-        box(core, V(0.62, 0.34, 0.5), on(0, 0, -1.55), COLOR.gunmetal, metal)
-        tube(core, 0.4, 0.14, on(0, 0, -1.55), COLOR.steel, metal)
-        for _, x in ipairs({ -0.22, 0.22 }) do
-            tube(core, 0.03, 0.08, on(x, 0.18, -1.55), COLOR.silver, metal)
+local function findKnit()
+        local mod = try(function() return require(lplr.PlayerScripts.TS.knit) end)
+        if type(mod) == "table" then
+                if rawget(mod, "Controllers") then return mod end
+                if mod.setup then
+                        for i = 1, 30 do
+                                local ok, v = pcall(debug.getupvalue, mod.setup, i)
+                                if ok and type(v) == "table" and rawget(v, "Controllers") then return v end
+                        end
+                end
         end
-
-        tube(core, 0.16, 0.95, on(0, 0.05, -3.55), COLOR.graphite, metal)
-        tube(core, 0.42, 0.8, on(0, 0.34, -3.55), COLOR.carbon, metal)
-        for i = 0, 2 do
-            tube(core, 0.025, 0.84, on(0, 0.23 + i * 0.1, -3.55), COLOR.gunmetal, metal)
+        if getgc then
+                return try(function()
+                        for _, v in getgc(true) do
+                                if type(v) == "table" and rawget(v, "Controllers") and rawget(v, "Start") then return v end
+                        end
+                end)
         end
-        tube(core, 0.1, 0.58, on(0, 0.6, -3.55), COLOR.steel, metal)
-        tube(core, 0.22, 0.14, on(0, 0.76, -3.55), COLOR.silver, metal)
+end
 
-        box(core, V(0.16, 0.06, 0.16), on(0, -0.14, -3.55), front and COLOR.white or COLOR.red, neon)
-        if not front then
-            table.insert(drone.strobes, box(core, V(0.1, 0.04, 0.1), on(0, 0.14, -3), COLOR.red, neon))
+local function loadKnit()
+        local t, Knit = tick(), nil
+        repeat
+                Knit = findKnit()
+                if Knit then break end
+                task.wait(0.5)
+        until tick() - t > 25
+        if not Knit then return end
+        t = tick()
+        repeat task.wait(0.3) until try(function() return Knit.Controllers.SwordController end) or tick() - t > 25
+        BW.Knit = Knit
+        BW.Sword = try(function() return Knit.Controllers.SwordController end)
+        BW.Sprint = try(function() return Knit.Controllers.SprintController end)
+end
+
+local function statusText()
+        local function m(v) return v and "OK" or "X" end
+        return string.format("Knit:%s Sword:%s Meta:%s Store:%s Blocks:%s Placer:%s Reach:%s | SwordHit:%s SetInvItem:%s",
+                m(BW.Knit), m(BW.Sword), m(BW.ItemMeta or BW.ItemMetaFn), m(BW.Store), m(BW.BlockController), m(BW.placer), m(BW.CombatConstant),
+                m(RS:FindFirstChild("SwordHit", true)), m(RS:FindFirstChild("SetInvItem", true)))
+end
+
+task.spawn(function()
+        pcall(loadModules)
+        notify("BedWars Lite", "Basic features ready. Loading game modules...", 3)
+        pcall(loadKnit)
+        notify("BedWars Lite", statusText(), 8)
+end)
+
+--// Remotes (found by name, no throttle/hook)
+local remoteCache, missing = {}, {}
+local function findRemote(name)
+        local r = remoteCache[name]
+        if r and r.Parent then return r end
+        if missing[name] and missing[name] > tick() then return end
+        for _, v in RS:GetDescendants() do
+                if v.Name == name and (v:IsA("RemoteEvent") or v:IsA("RemoteFunction") or v:IsA("UnreliableRemoteEvent")) then
+                        remoteCache[name] = v
+                        return v
+                end
         end
-
-        local base = arm * at(0, 0.92, -3.55)
-        local hub = newPart("Hub", Vector3.one * 0.2, COLOR.carbon)
-        hub.Transparency = 1
-        local motor = weld(core, hub, base)
-        hub.Parent = model
-        tube(hub, 0.14, 0.38, at(0, 0, 0), COLOR.gunmetal, metal)
-        tube(hub, 0.12, 0.16, at(0, 0.1, 0), COLOR.silver, metal)
-        for _, s in ipairs({ -1, 1 }) do
-            box(hub, V(0.75, 0.04, 0.32), at(s * 0.52, 0, 0) * rot(s * math.rad(11), 0, 0), COLOR.carbon, plastic)
-            box(hub, V(0.75, 0.03, 0.25), at(s * 1.25, 0.01, 0.02) * rot(s * math.rad(7), 0, 0), COLOR.carbon, plastic)
-            box(hub, V(0.2, 0.03, 0.2), at(s * 1.72, 0.02, 0.03), COLOR.silver, plastic)
+        missing[name] = tick() + 5
+end
+local function fire(name, ...)
+        local r = findRemote(name)
+        if not r then return false end
+        local args = table.pack(...)
+        if r:IsA("RemoteFunction") then
+                task.spawn(function() pcall(r.InvokeServer, r, table.unpack(args, 1, args.n)) end)
+        else
+                pcall(r.FireServer, r, table.unpack(args, 1, args.n))
         end
-        local disc = tube(hub, 0.01, 3.65, at(0, 0.03, 0), COLOR.steel)
-        disc.Transparency = 1
-        disc.CastShadow = false
-
-        local dir = (index == 1 or index == 4) and 1 or -1
-        table.insert(drone.props, { weld = motor, base = base, dir = dir, disc = disc })
-    end
-
-    -- módulo traseiro: a placa fica na frente de tudo, sem nada cobrindo o nome
-    box(core, V(1.4, 0.4, 0.42), at(0, -0.16, 1.62), COLOR.graphite)
-    box(core, V(1.64, 0.48, 0.04), at(0, -0.16, 1.83), COLOR.steel, metal)
-    local plate = box(core, V(1.56, 0.4, 0.04), at(0, -0.16, 1.86), COLOR.carbon)
-    local gui = new("SurfaceGui", {
-        Face = Enum.NormalId.Back, Adornee = plate, LightInfluence = 0,
-        SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud, PixelsPerStud = 300,
-    }, plate)
-    new("TextLabel", {
-        BackgroundTransparency = 1, Position = UDim2.fromScale(0.04, 0.1), Size = UDim2.fromScale(0.92, 0.8),
-        Text = "Owner: angel", Font = Enum.Font.GothamBlack, TextScaled = true, TextColor3 = COLOR.white,
-    }, gui)
-    drone.gui = gui
-
-    return drone
+        return true
 end
 
--- interface --------------------------------------------------------------
-
-local function round(obj, radius)
-    new("UICorner", { CornerRadius = UDim.new(0, radius) }, obj)
+--// Item helpers (replicated data only)
+local function meta(name)
+        if BW.ItemMeta then return BW.ItemMeta[name] end
+        if BW.ItemMetaFn then local ok, r = pcall(BW.ItemMetaFn, name) return ok and r or nil end
+end
+local SWORD_RANK = {wood = 1, stone = 2, iron = 3, diamond = 4, emerald = 5}
+local function isSword(n)
+        local m = meta(n)
+        if m then return m.sword ~= nil end
+        return n:find("sword") ~= nil or n:find("_dao") ~= nil or n:find("scythe") ~= nil
+end
+local function swordScore(n)
+        local m = meta(n)
+        if m and m.sword then return m.sword.baseDamage or m.sword.damage or 1 end
+        for k, v in SWORD_RANK do if n:find(k) then return v * 10 end end
+        return 1
+end
+local BLOCK_HINT = {"wool", "clay", "plank", "stone_brick", "obsidian", "ceramic", "glass", "blast", "bedrock"}
+local function isBlock(n)
+        local m = meta(n)
+        if m then return m.block ~= nil end
+        for _, k in BLOCK_HINT do if n:find(k) then return true end end
+        return false
 end
 
-local function shade(obj, top, bottom)
-    obj.BackgroundColor3 = Color3.new(1, 1, 1)
-    return new("UIGradient", { Color = ColorSequence.new(top, bottom), Rotation = 90 }, obj)
-end
-
-local DARK_A, DARK_B = Color3.fromRGB(42, 43, 48), Color3.fromRGB(10, 10, 12)
-local BTN_A, BTN_B = Color3.fromRGB(64, 66, 73), Color3.fromRGB(32, 33, 38)
-local ON_A, ON_B = Color3.fromRGB(134, 137, 146), Color3.fromRGB(72, 74, 82)
-
-local function text(parent, value, x, y, w, h, size, color)
-    return new("TextLabel", {
-        BackgroundTransparency = 1, Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h),
-        Text = value, TextSize = size, TextColor3 = color or COLOR.white, Font = Enum.Font.GothamBold,
-    }, parent)
-end
-
-local function button(parent, value, x, y, w, h)
-    local b = new("TextButton", {
-        Text = "", AutoButtonColor = false, BorderSizePixel = 0,
-        Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h),
-    }, parent)
-    round(b, 8)
-    local gradient = shade(b, BTN_A, BTN_B)
-    text(b, value, 0, 0, w, h, 11)
-    local press = new("UIScale", {}, b)
-    b.InputBegan:Connect(function(i)
-        if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
-            tween(press, 0.08, { Scale = 0.94 })
+local function invItems()
+        local out = {}
+        local c = lplr.Character
+        local f = c and c:FindFirstChild("InventoryFolder")
+        f = f and f.Value
+        if typeof(f) == "Instance" then
+                for _, v in f:GetChildren() do
+                        if not v:GetAttribute("CustomSpawned") then
+                                out[#out + 1] = {tool = v, itemType = v.Name, amount = v:GetAttribute("Amount") or 1}
+                        end
+                end
         end
-    end)
-    b.InputEnded:Connect(function()
-        tween(press, 0.2, { Scale = 1 }, Enum.EasingStyle.Back)
-    end)
-    return b, gradient
+        return out
 end
-
-local function drag(handle, onStart, onMove, onEnd)
-    local current, origin
-    table.insert(cons, handle.InputBegan:Connect(function(input)
-        local kind = input.UserInputType
-        if current or (kind ~= Enum.UserInputType.Touch and kind ~= Enum.UserInputType.MouseButton1) then return end
-        current, origin = input, input.Position
-        onStart()
-        local ended
-        ended = input.Changed:Connect(function()
-            if input.UserInputState == Enum.UserInputState.End then
-                ended:Disconnect()
-                current = nil
-                if onEnd then onEnd() end
-            end
-        end)
-    end))
-    table.insert(cons, UIS.InputChanged:Connect(function(input)
-        if current and (input == current or input.UserInputType == Enum.UserInputType.MouseMovement) then
-            onMove(input.Position - origin)
+local function handTool()
+        local c = lplr.Character
+        local h = c and c:FindFirstChild("HandInvItem")
+        local v = h and h.Value
+        if typeof(v) == "Instance" then return v end
+end
+local function bestSword()
+        local best, score = nil, -1
+        for _, it in invItems() do
+                if isSword(it.itemType) then
+                        local s = swordScore(it.itemType)
+                        if s > score then best, score = it, s end
+                end
         end
-    end))
+        return best
 end
-
-local function sweep(g, time, pause)
-    TweenService:Create(g, TweenInfo.new(time, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, false, pause),
-        { Offset = Vector2.new(1, 0) }):Play()
-end
-
-local function shimmer(obj)
-    local line = new("UIStroke", { Color = Color3.new(1, 1, 1), Thickness = 1.3,
-        ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, obj)
-    local edge = Color3.fromRGB(70, 72, 80)
-    local g = new("UIGradient", {
-        Color = ColorSequence.new({
-            ColorSequenceKeypoint.new(0, edge),
-            ColorSequenceKeypoint.new(0.5, Color3.fromRGB(205, 208, 216)),
-            ColorSequenceKeypoint.new(1, edge),
-        }),
-        Offset = Vector2.new(-1, 0), Rotation = 20,
-    }, line)
-    sweep(g, 2.8, 1.5)
-
-    -- brilho leve passando por dentro do menu (atrás dos botões)
-    local glow = new("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1),
-        BorderSizePixel = 0, ZIndex = 0 }, obj)
-    round(glow, 14)
-    local shine = new("UIGradient", {
-        Transparency = NumberSequence.new({
-            NumberSequenceKeypoint.new(0, 1),
-            NumberSequenceKeypoint.new(0.4, 1),
-            NumberSequenceKeypoint.new(0.5, 0.87),
-            NumberSequenceKeypoint.new(0.6, 1),
-            NumberSequenceKeypoint.new(1, 1),
-        }),
-        Offset = Vector2.new(-1, 0), Rotation = 20,
-    }, glow)
-    sweep(shine, 2.4, 1.2)
-end
-
-local goToDrone
-
-local function buildUI()
-    local gui = new("ScreenGui", { Name = TAG .. "_UI", ResetOnSpawn = false, IgnoreGuiInset = true,
-        DisplayOrder = 999, ZIndexBehavior = Enum.ZIndexBehavior.Sibling }, nil)
-    gui.Parent = (gethui and gethui()) or player:WaitForChild("PlayerGui")
-
-    local W, H = 300, 176
-    local view = workspace.CurrentCamera.ViewportSize
-    local size = math.clamp(math.min(view.X / 800, view.Y / 420), 0.65, 0.85)
-    if readfile then
-        local ok, saved = pcall(readfile, SIZE_FILE)
-        if ok then size = math.clamp(tonumber(saved) or size, 0.5, 1.3) end
-    end
-
-    local panel = new("Frame", {
-        Position = UDim2.fromOffset(math.max(view.X - W * size - 20, 0), view.Y * 0.08),
-        Size = UDim2.fromOffset(W, H), BorderSizePixel = 0, Active = true, Visible = false,
-    }, gui)
-    round(panel, 14)
-    shade(panel, DARK_A, DARK_B)
-    shimmer(panel)
-    local scale = new("UIScale", { Scale = size }, panel)
-
-    local header = new("Frame", { Size = UDim2.fromOffset(W, 30), BackgroundTransparency = 1, Active = true }, panel)
-    local dot = new("Frame", { Position = UDim2.fromOffset(11, 12), Size = UDim2.fromOffset(7, 7),
-        BackgroundColor3 = COLOR.green, BorderSizePixel = 0 }, header)
-    round(dot, 4)
-    text(header, "DRONE", 24, 6, 60, 19, 13).TextXAlignment = Enum.TextXAlignment.Left
-    text(header, "by Angel", W - 70, 6, 60, 19, 10, COLOR.dim).TextXAlignment = Enum.TextXAlignment.Right
-
-    -- alavanca de altitude
-    local track = new("Frame", { Position = UDim2.fromOffset(9, 34), Size = UDim2.fromOffset(52, 110),
-        BorderSizePixel = 0, Active = true }, panel)
-    round(track, 26)
-    shade(track, Color3.fromRGB(18, 18, 21), Color3.fromRGB(34, 35, 40))
-    text(track, "SOBE", 0, 6, 52, 12, 8, COLOR.dim)
-    text(track, "DESCE", 0, 92, 52, 12, 8, COLOR.dim)
-    local knob = new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-        Size = UDim2.fromOffset(40, 40), BorderSizePixel = 0 }, track)
-    round(knob, 20)
-    shade(knob, ON_A, ON_B)
-    for i = -1, 1 do
-        new("Frame", { Position = UDim2.fromOffset(12, 19 + i * 5), Size = UDim2.fromOffset(16, 2),
-            BackgroundColor3 = COLOR.white, BorderSizePixel = 0 }, knob)
-    end
-    drag(track, function() end, function(delta)
-        climbInput = math.clamp(-delta.Y / (34 * scale.Scale), -1, 1)
-        knob.Position = UDim2.new(0.5, 0, 0.5, -climbInput * 32)
-    end, function()
-        climbInput = 0
-        tween(knob, 0.25, { Position = UDim2.fromScale(0.5, 0.5) }, Enum.EasingStyle.Back)
-    end)
-
-    local function stat(x, title)
-        local cell = new("Frame", { Position = UDim2.fromOffset(x, 34), Size = UDim2.fromOffset(72, 36),
-            BorderSizePixel = 0 }, panel)
-        round(cell, 8)
-        shade(cell, Color3.fromRGB(24, 25, 29), Color3.fromRGB(15, 15, 18))
-        text(cell, title, 0, 3, 72, 10, 8, COLOR.dim)
-        return text(cell, "0", 0, 15, 72, 18, 15)
-    end
-    local alt, spd, dist = stat(69, "ALTURA"), stat(144, "VELOCIDADE"), stat(219, "DISTÂNCIA")
-
-    local modeButtons = {}
-    local function paintModes()
-        for i, g in ipairs(modeButtons) do
-            g.Color = ColorSequence.new(i == mode and ON_A or BTN_A, i == mode and ON_B or BTN_B)
+local function bestBlock()
+        local best
+        for _, it in invItems() do
+                if isBlock(it.itemType) and (not best or (it.itemType:find("wool") and not best.itemType:find("wool")) or (it.amount > best.amount and (it.itemType:find("wool") ~= nil) == (best.itemType:find("wool") ~= nil))) then
+                        best = it
+                end
         end
-    end
-    for i, info in ipairs(MODES) do
-        local b, g = button(panel, info.name, 69 + (i - 1) * 75, 76, 72, 28)
-        modeButtons[i] = g
-        b.Activated:Connect(function()
-            mode = i
-            paintModes()
-        end)
-    end
-    paintModes()
-
-    local go = button(panel, "IR ATÉ O DRONE", 69, 110, 222, 34)
-    go.Activated:Connect(function() goToDrone() end)
-
-    local grip = button(panel, "", W - 119, H - 27, 110, 20)
-    local gripText = text(grip, "", 8, 0, 76, 20, 10)
-    for _, l in ipairs({ { 97, 14 }, { 100, 9 }, { 103, 4 } }) do
-        new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(l[1], l[1] - 88),
-            Size = UDim2.fromOffset(l[2], 2), Rotation = -45, BackgroundColor3 = COLOR.silver,
-            BorderSizePixel = 0 }, grip)
-    end
-    text(panel, "Arraste o botão ao lado", 11, H - 27, 160, 20, 9, COLOR.dim).TextXAlignment = Enum.TextXAlignment.Left
-
-    local function showSize()
-        gripText.Text = ("Tamanho %d%%"):format(math.floor(scale.Scale * 100 + 0.5))
-    end
-    showSize()
-
-    local startScale
-    drag(grip, function() startScale = scale.Scale end, function(delta)
-        scale.Scale = math.clamp(startScale + (delta.X + delta.Y) / (W + H), 0.5, 1.3)
-        showSize()
-    end, function()
-        if writefile then pcall(writefile, SIZE_FILE, tostring(scale.Scale)) end
-    end)
-
-    local startPos
-    drag(header, function() startPos = panel.Position end, function(delta)
-        panel.Position = UDim2.fromOffset(startPos.X.Offset + delta.X, startPos.Y.Offset + delta.Y)
-    end)
-
-    return { gui = gui, panel = panel, scale = scale, alt = alt, spd = spd, dist = dist }
+        return best
 end
 
--- voo --------------------------------------------------------------------
-
-local function ignoreList(drone)
-    local list = { drone.model }
-    for _, p in ipairs(Players:GetPlayers()) do
-        if p.Character then table.insert(list, p.Character) end
-    end
-    return list
-end
-
-local function step(dt)
-    local f = flight
-    local drone, hum, root, camera = f.drone, f.hum, f.root, f.camera
-    local core = drone.core
-    local config = MODES[mode]
-    local now = os.clock()
-
-    if camera.CameraSubject ~= core then camera.CameraSubject = core end
-    root.Anchored = true
-
-    local keys = (keyUp and 1 or 0) - (keyDown and 1 or 0)
-    local climb = keys ~= 0 and keys or climbInput
-    local move = hum.MoveDirection
-    local target = Vector3.new(move.X * config.speed, climb * config.climb, move.Z * config.speed)
-    f.velocity = f.velocity:Lerp(target, 1 - math.exp(-(target.Magnitude > 0.05 and 4.5 or 3.2) * dt))
-
-    local delta = f.velocity * dt
-    if delta.Magnitude > 1e-4 then
-        f.params.FilterDescendantsInstances = ignoreList(drone)
-        local hit = workspace:Spherecast(f.position, 1.9, delta, f.params)
-        if hit then
-            delta = delta.Unit * math.max(hit.Distance - 0.05, 0)
-            local into = f.velocity:Dot(hit.Normal)
-            if into < 0 then f.velocity -= hit.Normal * into end
+local lastEquip = 0
+local function equip(item)
+        if not item or tick() - lastEquip < 0.25 then return end
+        lastEquip = tick()
+        local slot
+        if BW.Store then
+                pcall(function()
+                        local inv = BW.Store:getState().Inventory.observedInventory
+                        for i, s in inv.hotbar do
+                                if s.item and s.item.itemType == item.itemType then slot = i - 1 break end
+                        end
+                end)
         end
-        f.position += delta
-    end
-
-    local flat = Vector3.new(f.velocity.X, 0, f.velocity.Z)
-    if flat.Magnitude > 3 then
-        local wanted = math.atan2(-flat.X, -flat.Z)
-        local diff = (wanted - f.yaw + math.pi) % (2 * math.pi) - math.pi
-        f.yaw += diff * (1 - math.exp(-6 * dt))
-    end
-    local heading = CFrame.Angles(0, f.yaw, 0)
-    local localVel = heading:VectorToObjectSpace(f.velocity)
-    local smooth = 1 - math.exp(-8 * dt)
-    local tilt = math.rad(18)
-    f.pitch += (tilt * math.clamp(localVel.Z / config.speed, -1, 1) - f.pitch) * smooth
-    f.roll += (-tilt * math.clamp(localVel.X / config.speed, -1, 1) - f.roll) * smooth
-    local bob = math.sin(now * 2.2) * 0.05
-    core.CFrame = CFrame.new(f.position + Vector3.new(0, bob, 0)) * heading * CFrame.Angles(f.pitch, 0, f.roll)
-
-    local spinGoal = 40 + 14 * math.clamp(f.velocity.Magnitude / config.speed, 0, 1)
-    f.spin += (spinGoal - f.spin) * (1 - math.exp(-2.5 * dt))
-    f.angle = (f.angle + f.spin * dt) % (2 * math.pi)
-    for _, p in ipairs(drone.props) do
-        p.weld.C0 = p.base * CFrame.Angles(0, f.angle * p.dir, 0)
-        p.disc.Transparency = 1 - 0.14 * math.clamp(f.spin / 45, 0, 1)
-    end
-
-    local flash = (now % 1) < 0.12
-    for _, light in ipairs(drone.strobes) do light.Transparency = flash and 0 or 0.8 end
-
-    local close = (camera.CFrame.Position - core.Position).Magnitude < 2.2
-    for _, p in ipairs(drone.parts) do p.LocalTransparencyModifier = close and 1 or 0 end
-    drone.gui.Enabled = not close
-
-    if now - f.lastHud > 0.1 then
-        f.lastHud = now
-        ui.alt.Text = tostring(math.floor(f.position.Y - root.Position.Y + 0.5))
-        ui.spd.Text = tostring(math.floor(f.velocity.Magnitude + 0.5))
-        ui.dist.Text = tostring(math.floor((f.position - root.Position).Magnitude + 0.5))
-    end
-end
-
-local function land()
-    local f = flight
-    if not f then return end
-    flight = nil
-    RunService:UnbindFromRenderStep(STEP)
-    disconnectAll(flightCons)
-    climbInput, keyUp, keyDown = 0, false, false
-
-    pcall(function()
-        f.root.Anchored = f.saved.anchored
-        f.hum.WalkSpeed = f.saved.walk
-        f.hum.JumpPower = f.saved.jumpPower
-        f.hum.JumpHeight = f.saved.jumpHeight
-        f.hum.AutoRotate = f.saved.autoRotate
-        f.camera.CameraSubject = f.hum
-        f.camera.CameraType = f.saved.cameraType
-    end)
-    f.drone.model:Destroy()
-    ui.panel.Visible = false
-end
-
-local function takeOff()
-    if flight then return end
-    local character = player.Character
-    local hum = character and character:FindFirstChildOfClass("Humanoid")
-    local root = character and character:FindFirstChild("HumanoidRootPart")
-    if not (hum and root) or hum.Health <= 0 then return end
-
-    local camera = workspace.CurrentCamera
-    local drone = buildDrone()
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.RespectCanCollide = true
-
-    local look = root.CFrame.LookVector
-    flight = {
-        drone = drone, hum = hum, root = root, camera = camera, params = params,
-        position = root.Position + Vector3.new(0, 4, 0), velocity = Vector3.new(0, 8, 0),
-        yaw = math.atan2(-look.X, -look.Z), pitch = 0, roll = 0, spin = 0, angle = 0, lastHud = 0,
-        saved = {
-            walk = hum.WalkSpeed, jumpPower = hum.JumpPower, jumpHeight = hum.JumpHeight,
-            autoRotate = hum.AutoRotate, anchored = root.Anchored, cameraType = camera.CameraType,
-        },
-    }
-
-    hum.WalkSpeed, hum.JumpPower, hum.JumpHeight, hum.AutoRotate = 0, 0, 0, false
-    root.AssemblyLinearVelocity = Vector3.zero
-    root.Anchored = true
-
-    drone.core.CFrame = CFrame.new(flight.position) * CFrame.Angles(0, flight.yaw, 0)
-    drone.model.Parent = workspace
-    camera.CameraType = Enum.CameraType.Custom
-    camera.CameraSubject = drone.core
-
-    table.insert(flightCons, hum.Died:Connect(land))
-    local function onKey(input, down)
-        local key = input.KeyCode
-        if key == Enum.KeyCode.E or key == Enum.KeyCode.Space then keyUp = down
-        elseif key == Enum.KeyCode.Q or key == Enum.KeyCode.LeftControl then keyDown = down end
-    end
-    table.insert(flightCons, UIS.InputBegan:Connect(function(input, typing)
-        if not typing then onKey(input, true) end
-    end))
-    table.insert(flightCons, UIS.InputEnded:Connect(function(input) onKey(input, false) end))
-
-    ui.panel.Visible = true
-    local final = ui.scale.Scale
-    ui.scale.Scale = final * 0.85
-    tween(ui.scale, 0.3, { Scale = final }, Enum.EasingStyle.Back)
-
-    RunService:BindToRenderStep(STEP, Enum.RenderPriority.Camera.Value - 1, function(dt)
-        local ok, err = pcall(step, dt)
-        if not ok then
-            warn(err)
-            land()
+        if slot then
+                local ok = pcall(function() BW.Store:dispatch({type = "InventorySelectHotbarSlot", slot = slot}) end)
+                if ok then return end
         end
-    end)
+        fire("SetInvItem", {hand = item.tool})
 end
 
--- solta o boneco ANTES de teleportar: movido enquanto ancorado, o servidor não recebe a posição
-goToDrone = function()
-    local f = flight
-    if not f then return end
-    local character = f.root.Parent
-    local hum, root = f.hum, f.root
-
-    f.params.FilterDescendantsInstances = ignoreList(f.drone)
-    local ground = workspace:Raycast(f.position, Vector3.new(0, -3000, 0), f.params)
-    local target = f.position
-    if ground then
-        target = ground.Position + Vector3.new(0, hum.HipHeight + root.Size.Y / 2 + 0.5, 0)
-    end
-
-    land()
-    hum:UnequipTools()
-    hum.Sit = false
-    root.Anchored = false
-    RunService.Heartbeat:Wait()
-
-    if not character.Parent or hum.Health <= 0 then return end
-    character:PivotTo(CFrame.new(target) * root.CFrame.Rotation)
-    root.AssemblyLinearVelocity = Vector3.zero
-    root.AssemblyAngularVelocity = Vector3.zero
-end
-
--- item -------------------------------------------------------------------
-
-local function removeOldTools(backpack)
-    for _, holder in ipairs({ backpack, player.Character }) do
-        for _, item in ipairs(holder:GetChildren()) do
-            if item:IsA("Tool") and item:GetAttribute(TAG) then item:Destroy() end
+--// Entities
+local function enemies()
+        local list, myTeam = {}, lplr:GetAttribute("Team")
+        for _, p in Players:GetPlayers() do
+                if p ~= lplr then
+                        local c = p.Character
+                        local root = c and c:FindFirstChild("HumanoidRootPart")
+                        local hum = c and c:FindFirstChildOfClass("Humanoid")
+                        if root and hum and (c:GetAttribute("Health") or hum.Health) > 0 then
+                                list[#list + 1] = {Player = p, Character = c, Root = root, Humanoid = hum, Health = c:GetAttribute("Health") or hum.Health, Enemy = p:GetAttribute("Team") ~= myTeam}
+                        end
+                end
         end
-    end
+        return list
+end
+local function myParts()
+        local c = lplr.Character
+        local root = c and c:FindFirstChild("HumanoidRootPart")
+        local hum = c and c:FindFirstChildOfClass("Humanoid")
+        if root and hum and hum.Health > 0 then return c, root, hum end
 end
 
-local function giveTool()
-    disconnectAll(toolCons)
-    local backpack = player:WaitForChild("Backpack", 5)
-    if not backpack then return end
-    removeOldTools(backpack)
-
-    tool = new("Tool", { Name = "Drone", RequiresHandle = false, CanBeDropped = false, ToolTip = "Drone | by Angel" }, nil)
-    tool:SetAttribute(TAG, true)
-
-    -- hotbar cheia: tira uma ferramenta, coloca o drone e devolve ela pra mochila
-    local others = {}
-    for _, item in ipairs(backpack:GetChildren()) do
-        if item:IsA("Tool") then table.insert(others, item) end
-    end
-    local moved = #others >= HOTBAR_SLOTS and others[HOTBAR_SLOTS]
-    if moved then moved.Parent = nil end
-    tool.Parent = backpack
-    if moved then moved.Parent = backpack end
-
-    table.insert(toolCons, tool.Equipped:Connect(takeOff))
-    table.insert(toolCons, tool.Unequipped:Connect(land))
+--// Attack core (shared by Killaura and AutoClicker)
+local warnedHit = false
+local lastEffect = 0
+local function sendHit(tool, e, selfpos)
+        local delta = e.Root.Position - selfpos
+        if delta.Magnitude < 0.01 then return end
+        local dir = delta.Unit
+        local pos = selfpos + dir * math.max(delta.Magnitude - 14.399, 0)
+        if BW.Sword then pcall(function() BW.Sword.lastAttack = WS:GetServerTimeNow() end) end
+        local sent = fire("SwordHit", {
+                weapon = tool,
+                entityInstance = e.Character,
+                chargedAttack = {chargeRatio = 0},
+                validate = {
+                        raycast = {cameraPosition = {value = pos}, cursorDirection = {value = dir}},
+                        targetPosition = {value = e.Root.Position},
+                        selfPosition = {value = pos}
+                }
+        })
+        if not sent and not warnedHit then
+                warnedHit = true
+                notify("Attack", "SwordHit remote not found in this server.", 5)
+        end
 end
 
-local function destroy()
-    land()
-    disconnectAll(cons)
-    disconnectAll(toolCons)
-    if tool then tool:Destroy() end
-    if ui then ui.gui:Destroy() end
-    env.__DroneByAngel = nil
+local function attackNearby(range, maxTargets, sortMode)
+        local _, root = myParts()
+        local tool = handTool()
+        if not root or not tool or not isSword(tool.Name) then return 0 end
+        local selfpos, targets = root.Position, {}
+        for _, e in enemies() do
+                local d = (e.Root.Position - selfpos).Magnitude
+                if e.Enemy and d <= range then e.dist = d targets[#targets + 1] = e end
+        end
+        if sortMode == "Health" then
+                table.sort(targets, function(a, b) return a.Health < b.Health end)
+        else
+                table.sort(targets, function(a, b) return a.dist < b.dist end)
+        end
+        local n = math.min(#targets, maxTargets)
+        for i = 1, n do sendHit(tool, targets[i], selfpos) end
+        if n > 0 and BW.Sword and tick() - lastEffect > 0.25 then
+                lastEffect = tick()
+                local m = meta(tool.Name)
+                if m then pcall(function() BW.Sword:playSwordEffect(m, false) end) end
+        end
+        return n
 end
 
-ui = buildUI()
-env.__DroneByAngel = { Destroy = destroy }
+local function ensureSword()
+        local tool = handTool()
+        if tool and isSword(tool.Name) then return true end
+        equip(bestSword())
+        return false
+end
 
-table.insert(cons, player.CharacterRemoving:Connect(land))
-table.insert(cons, player.CharacterAdded:Connect(function()
-    task.wait(1.5)
-    giveTool()
+--// Global attack-held tracking (PC mouse + mobile attack button)
+local attackHeld = false
+rootMaid:Add(UIS.InputBegan:Connect(function(i, gp)
+        if not gp and i.UserInputType == Enum.UserInputType.MouseButton1 then attackHeld = true end
 end))
+rootMaid:Add(UIS.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 then attackHeld = false end
+end))
+task.spawn(function()
+        local btn = try(function() return lplr:WaitForChild("PlayerGui"):WaitForChild("MobileUI", 15):WaitForChild("2", 5) end)
+        if btn then
+                rootMaid:Add(btn.MouseButton1Down:Connect(function() attackHeld = true end))
+                rootMaid:Add(btn.MouseButton1Up:Connect(function() attackHeld = false end))
+        end
+end)
 
-task.spawn(giveTool)
+--// Feature framework
+local features = {}
+local function feature(name, start, stop)
+        local f = {name = name, on = false}
+        function f.set(v)
+                if f.on == v then return end
+                if v then
+                        f.on, f.maid = true, newMaid()
+                        local ok, err = pcall(start, f)
+                        if not ok then
+                                f.on = false
+                                f.maid:Clean()
+                                warn("[BWLite] " .. name .. ": " .. tostring(err))
+                                notify(name, "Failed to enable: " .. tostring(err), 5)
+                        end
+                else
+                        f.on = false
+                        if f.maid then f.maid:Clean() end
+                        if stop then pcall(stop, f) end
+                end
+        end
+        table.insert(features, f)
+        return f
+end
+local function restart(f) if f.on then f.set(false) f.set(true) end end
+
+--// COMBAT
+local Aura = feature("Killaura", function(f)
+        f.maid:Add(task.spawn(function()
+                while f.on do
+                        task.wait(1 / 20)
+                        pcall(function()
+                                if not myParts() then return end
+                                if cfg.KAHold and not attackHeld then return end
+                                if cfg.KAEquip and not ensureSword() then return end
+                                attackNearby(cfg.KARange, cfg.KATargets, cfg.KASort)
+                        end)
+                end
+        end))
+end)
+
+local AutoClick = feature("AutoClicker", function(f)
+        f.maid:Add(task.spawn(function()
+                while f.on do
+                        task.wait(1 / math.max(cfg.CPS + math.random(-1, 1), 1))
+                        pcall(function()
+                                if not myParts() or UIS:GetFocusedTextBox() then return end
+                                if cfg.ACHold and not attackHeld then return end
+                                if cfg.ACEquip and not ensureSword() then return end
+                                local tool = handTool()
+                                if not tool or not isSword(tool.Name) then return end
+                                if cfg.ACForce or not (BW.Sword and BW.Sword.swingSwordAtMouse) then
+                                        attackNearby(cfg.ACRange, 1, "Distance")
+                                else
+                                        BW.Sword:swingSwordAtMouse()
+                                end
+                        end)
+                end
+        end))
+end)
+
+local Reach = feature("Reach", function()
+        if not BW.CombatConstant then error("CombatConstant module not found") end
+        BW.CombatConstant.RAYCAST_SWORD_CHARACTER_DISTANCE = cfg.ReachRange + 2
+end, function()
+        if BW.CombatConstant then BW.CombatConstant.RAYCAST_SWORD_CHARACTER_DISTANCE = 14.4 end
+end)
+
+local hbParts = {}
+local function hbClear()
+        for _, p in hbParts do pcall(game.Destroy, p) end
+        table.clear(hbParts)
+end
+local function hbSword(v)
+        if BW.Sword then pcall(debug.setconstant, BW.Sword.swingSwordInRegion, 6, v) end
+end
+local Hit = feature("HitBoxes", function(f)
+        if cfg.HitMode == "Sword" then
+                if not BW.Sword then error("SwordController unavailable, use Player mode") end
+                hbSword(cfg.HitSize / 3)
+                return
+        end
+        f.maid:Add(task.spawn(function()
+                while f.on do
+                        local seen = {}
+                        for _, e in enemies() do
+                                if e.Enemy then
+                                        seen[e.Player] = true
+                                        local size = Vector3.new(3, 6, 3) + Vector3.one * (cfg.HitSize / 5)
+                                        local part = hbParts[e.Player]
+                                        if not part or part.Parent ~= e.Character then
+                                                part = Instance.new("Part")
+                                                part.Name = "BWL_HB"
+                                                part.Transparency = 1
+                                                part.CanCollide = false
+                                                part.Massless = true
+                                                part.Size = size
+                                                part.CFrame = e.Root.CFrame
+                                                part.Parent = e.Character
+                                                local w = Instance.new("Weld")
+                                                w.Part0, w.Part1 = e.Root, part
+                                                w.Parent = part
+                                                hbParts[e.Player] = part
+                                        elseif part.Size ~= size then
+                                                part.Size = size
+                                        end
+                                end
+                        end
+                        for p, part in hbParts do
+                                if not seen[p] then pcall(game.Destroy, part) hbParts[p] = nil end
+                        end
+                        task.wait(0.5)
+                end
+        end))
+end, function()
+        hbSword(3.8)
+        hbClear()
+end)
+
+local Vel = feature("Velocity", function(f)
+        local KU = try(function() return require(RS.TS.damage["knockback-util"]).KnockbackUtil end)
+        if not KU then error("KnockbackUtil module not found") end
+        local old = KU.applyKnockback
+        KU.applyKnockback = function(root, mass, dir, knockback, ...)
+                if cfg.VelH == 0 and cfg.VelV == 0 then return end
+                knockback = knockback or {}
+                knockback.horizontal = (knockback.horizontal or 1) * (cfg.VelH / 100)
+                knockback.vertical = (knockback.vertical or 1) * (cfg.VelV / 100)
+                return old(root, mass, dir, knockback, ...)
+        end
+        f.maid:Add(function() KU.applyKnockback = old end)
+end)
+
+--// MOVEMENT
+local function baseSpeed()
+        local sc = BW.Sprint
+        if sc then
+                local ok, r = pcall(function()
+                        local multi, increase, modifiers = 0, true, sc:getMovementStatusModifier():getModifiers()
+                        for v in modifiers do
+                                local val = v.constantSpeedMultiplier or 0
+                                if val > math.max(multi, 1) then increase = false multi = val - (0.06 * math.round(val)) end
+                        end
+                        for v in modifiers do multi += math.max((v.moveSpeedMultiplier or 0) - 1, 0) end
+                        if multi > 0 and increase then multi += 0.16 + (0.02 * math.round(multi)) end
+                        return 20 * (multi + 1)
+                end)
+                if ok and r then return r end
+        end
+        return 20
+end
+
+local Speed = feature("Speed", function(f)
+        f.maid:Add(Run.PreSimulation:Connect(function(dt)
+                local _, root, hum = myParts()
+                if not root then return end
+                if hum:GetState() == Enum.HumanoidStateType.Climbing then return end
+                local move = hum.MoveDirection
+                if move.Magnitude < 0.1 then return end
+                local base = baseSpeed()
+                root.CFrame += move * math.max(cfg.Speed - base, 0) * dt
+                root.AssemblyLinearVelocity = move * base + Vector3.new(0, root.AssemblyLinearVelocity.Y, 0)
+        end))
+end)
+
+-- Infinite Jump / Double Jump share one JumpRequest connection
+local jumpFlags, jumpConn, airJumps = {inf = false, dbl = false}, nil, 0
+local function onJump()
+        local _, root, hum = myParts()
+        if not root then return end
+        if hum.FloorMaterial ~= Enum.Material.Air then airJumps = 0 return end
+        if jumpFlags.inf or (jumpFlags.dbl and airJumps < cfg.ExtraJumps) then
+                airJumps += 1
+                local v = root.AssemblyLinearVelocity
+                root.AssemblyLinearVelocity = Vector3.new(v.X, cfg.JumpPower, v.Z)
+                hum:ChangeState(Enum.HumanoidStateType.Jumping)
+        end
+end
+local function jumpRefresh()
+        local any = jumpFlags.inf or jumpFlags.dbl
+        if any and not jumpConn then
+                jumpConn = UIS.JumpRequest:Connect(function() pcall(onJump) end)
+        elseif not any and jumpConn then
+                jumpConn:Disconnect()
+                jumpConn = nil
+        end
+end
+rootMaid:Add(function() if jumpConn then jumpConn:Disconnect() jumpConn = nil end end)
+
+local NoFall = feature("NoFall", function(f)
+        local tracked = 0
+        f.maid:Add(Run.PreSimulation:Connect(function()
+                local _, root, hum = myParts()
+                if not root then return end
+                tracked = hum.FloorMaterial ~= Enum.Material.Air and 0 or math.min(tracked, root.AssemblyLinearVelocity.Y)
+                if tracked < -85 then hum:ChangeState(Enum.HumanoidStateType.Landed) tracked = 0 end
+        end))
+end)
+
+local AutoSprint = feature("AutoSprint", function(f)
+        local sc = BW.Sprint
+        if not sc then error("SprintController unavailable") end
+        local old = sc.stopSprinting
+        sc.stopSprinting = function(...)
+                local r = old(...)
+                sc:startSprinting()
+                return r
+        end
+        f.maid:Add(function() sc.stopSprinting = old pcall(function() sc:stopSprinting() end) end)
+        pcall(function() sc:stopSprinting() end)
+end)
+
+--// ESP (Box / Line / Skeleton / Hologram / Info)
+local ESP = {Box = false, Line = false, Skel = false, Holo = false, Info = false, Allies = false, Max = 600, Color = Color3.fromRGB(255, 70, 70)}
+local drawOK = pcall(function() Drawing.new("Line"):Remove() end)
+
+local holoFolder = Instance.new("Folder")
+holoFolder.Name = "BWL_Holo"
+holoFolder.Parent = (gethui and gethui()) or CoreGui
+rootMaid:Add(holoFolder)
+
+local R15 = {{"Head","UpperTorso"},{"UpperTorso","LowerTorso"},{"UpperTorso","LeftUpperArm"},{"LeftUpperArm","LeftLowerArm"},{"LeftLowerArm","LeftHand"},{"UpperTorso","RightUpperArm"},{"RightUpperArm","RightLowerArm"},{"RightLowerArm","RightHand"},{"LowerTorso","LeftUpperLeg"},{"LeftUpperLeg","LeftLowerLeg"},{"LeftLowerLeg","LeftFoot"},{"LowerTorso","RightUpperLeg"},{"RightUpperLeg","RightLowerLeg"},{"RightLowerLeg","RightFoot"}}
+local R6 = {{"Head","Torso"},{"Torso","Left Arm"},{"Torso","Right Arm"},{"Torso","Left Leg"},{"Torso","Right Leg"}}
+
+local cache = {}
+local function draw(kind, props)
+        local ok, d = pcall(Drawing.new, kind)
+        if not ok then return end
+        for k, v in props do d[k] = v end
+        return d
+end
+local function hideDraw(c)
+        if c.box then c.box.Visible = false end
+        if c.hp then c.hp.Visible = false end
+        if c.tracer then c.tracer.Visible = false end
+        if c.text then c.text.Visible = false end
+        if c.bones then for _, l in c.bones do l.Visible = false end end
+end
+local function hideAll(c)
+        hideDraw(c)
+        if c.holo then c.holo.Enabled = false end
+end
+local function destroyCache(c)
+        for k, v in c do
+                if k == "bones" then
+                        for _, l in v do pcall(l.Remove, l) end
+                elseif typeof(v) == "Instance" then
+                        pcall(game.Destroy, v)
+                else
+                        pcall(v.Remove, v)
+                end
+        end
+end
+local function espClear()
+        for p, c in cache do destroyCache(c) cache[p] = nil end
+end
+
+local function espStep()
+        local cam = WS.CurrentCamera
+        if not cam then return end
+        local camPos, vp = cam.CFrame.Position, cam.ViewportSize
+        local myTeam = lplr:GetAttribute("Team")
+        local pulse = 0.55 + 0.15 * math.sin(tick() * 3)
+
+        for _, p in Players:GetPlayers() do
+                if p == lplr then continue end
+                local c = cache[p]
+                if not c then c = {} cache[p] = c end
+                local char = p.Character
+                local root = char and char:FindFirstChild("HumanoidRootPart")
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                local hp = char and (char:GetAttribute("Health") or (hum and hum.Health)) or 0
+                local show = root and hum and hp > 0 and (ESP.Allies or p:GetAttribute("Team") ~= myTeam)
+                if not show or (camPos - root.Position).Magnitude > ESP.Max then
+                        hideAll(c)
+                        continue
+                end
+                local dist = (camPos - root.Position).Magnitude
+                local col = ESP.Color
+
+                if ESP.Holo then
+                        if not c.holo then
+                                local h = Instance.new("Highlight")
+                                h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                                h.OutlineColor = Color3.new(1, 1, 1)
+                                h.Parent = holoFolder
+                                c.holo = h
+                        end
+                        if c.holo.Adornee ~= char then c.holo.Adornee = char end
+                        c.holo.FillColor = col
+                        c.holo.FillTransparency = pulse
+                        c.holo.OutlineTransparency = 0.2
+                        c.holo.Enabled = true
+                elseif c.holo then
+                        c.holo:Destroy()
+                        c.holo = nil
+                end
+
+                if not drawOK then continue end
+                local v, on = cam:WorldToViewportPoint(root.Position)
+                if not on or v.Z <= 0 then hideDraw(c) continue end
+
+                local top = cam:WorldToViewportPoint(root.Position + Vector3.new(0, 2.8, 0))
+                local bot = cam:WorldToViewportPoint(root.Position - Vector3.new(0, 3.2, 0))
+                local h = math.abs(bot.Y - top.Y)
+                local w = h * 0.6
+                local left = v.X - w / 2
+
+                if ESP.Box then
+                        c.box = c.box or draw("Square", {Thickness = 1.5, Filled = false})
+                        c.hp = c.hp or draw("Line", {Thickness = 2})
+                        if c.box then
+                                c.box.Color, c.box.Position, c.box.Size, c.box.Visible = col, Vector2.new(left, top.Y), Vector2.new(w, h), true
+                        end
+                        if c.hp then
+                                local maxhp = char:GetAttribute("MaxHealth") or hum.MaxHealth
+                                local ratio = math.clamp(hp / math.max(maxhp, 1), 0, 1)
+                                c.hp.Color = Color3.fromHSV(ratio / 3, 0.9, 1)
+                                c.hp.From = Vector2.new(left - 4, bot.Y)
+                                c.hp.To = Vector2.new(left - 4, bot.Y - h * ratio)
+                                c.hp.Visible = true
+                        end
+                else
+                        if c.box then c.box.Visible = false end
+                        if c.hp then c.hp.Visible = false end
+                end
+
+                if ESP.Line then
+                        c.tracer = c.tracer or draw("Line", {Thickness = 1})
+                        if c.tracer then
+                                c.tracer.Color, c.tracer.From, c.tracer.To, c.tracer.Visible = col, Vector2.new(vp.X / 2, vp.Y), Vector2.new(v.X, v.Y), true
+                        end
+                elseif c.tracer then c.tracer.Visible = false end
+
+                if ESP.Info then
+                        c.text = c.text or draw("Text", {Size = 13, Center = true, Outline = true, Font = 2})
+                        if c.text then
+                                c.text.Text = string.format("%s [%d HP] [%dm]", p.DisplayName, hp, dist)
+                                c.text.Color, c.text.Position, c.text.Visible = Color3.new(1, 1, 1), Vector2.new(v.X, top.Y - 16), true
+                        end
+                elseif c.text then c.text.Visible = false end
+
+                if ESP.Skel then
+                        c.bones = c.bones or {}
+                        local set = char:FindFirstChild("UpperTorso") and R15 or R6
+                        for i, pair in set do
+                                local a, b = char:FindFirstChild(pair[1]), char:FindFirstChild(pair[2])
+                                local line = c.bones[i]
+                                if not line then line = draw("Line", {Thickness = 1}) c.bones[i] = line end
+                                if line then
+                                        if a and b then
+                                                local va, vb = cam:WorldToViewportPoint(a.Position), cam:WorldToViewportPoint(b.Position)
+                                                line.From, line.To, line.Color = Vector2.new(va.X, va.Y), Vector2.new(vb.X, vb.Y), col
+                                                line.Visible = va.Z > 0 and vb.Z > 0
+                                        else
+                                                line.Visible = false
+                                        end
+                                end
+                        end
+                elseif c.bones then
+                        for _, l in c.bones do l.Visible = false end
+                end
+        end
+end
+
+local espConn
+local function espRefresh()
+        local any = ESP.Box or ESP.Line or ESP.Skel or ESP.Holo or ESP.Info
+        if any and not espConn then
+                espConn = Run.RenderStepped:Connect(function() pcall(espStep) end)
+        elseif not any and espConn then
+                espConn:Disconnect()
+                espConn = nil
+                espClear()
+        end
+end
+rootMaid:Add(Players.PlayerRemoving:Connect(function(p)
+        if cache[p] then destroyCache(cache[p]) cache[p] = nil end
+end))
+rootMaid:Add(function()
+        if espConn then espConn:Disconnect() espConn = nil end
+        espClear()
+end)
+local function espToggle(key, label, needsDraw)
+        return function(v)
+                if v and needsDraw and not drawOK then notify(label, "Drawing API not supported by this executor.", 4) end
+                ESP[key] = v
+                espRefresh()
+        end
+end
+
+--// BEDWARS
+local bedFolder = Instance.new("Folder")
+bedFolder.Name = "BWL_Beds"
+bedFolder.Parent = (gethui and gethui()) or CoreGui
+rootMaid:Add(bedFolder)
+local bedRefs = {}
+local BedESP = feature("Bed ESP", function(f)
+        local function add(bed)
+                if bedRefs[bed] or not f.on then return end
+                local folder = Instance.new("Folder")
+                folder.Parent = bedFolder
+                bedRefs[bed] = folder
+                for _, part in bed:GetChildren() do
+                        if part:IsA("BasePart") and part.Name ~= "Blanket" then
+                                local box = Instance.new("BoxHandleAdornment")
+                                box.Size = part.Size + Vector3.new(.01, .01, .01)
+                                box.AlwaysOnTop = true
+                                box.ZIndex = 2
+                                box.Adornee = part
+                                box.Color3 = part.Color
+                                box.Parent = folder
+                        end
+                end
+        end
+        f.maid:Add(CS:GetInstanceAddedSignal("bed"):Connect(function(b) task.delay(0.2, add, b) end))
+        f.maid:Add(CS:GetInstanceRemovedSignal("bed"):Connect(function(b)
+                if bedRefs[b] then bedRefs[b]:Destroy() bedRefs[b] = nil end
+        end))
+        for _, b in CS:GetTagged("bed") do add(b) end
+end, function()
+        bedFolder:ClearAllChildren()
+        table.clear(bedRefs)
+end)
+
+-- Bridge Assist
+local function getPlaced(pos)
+        local bc = BW.BlockController
+        local bp = bc:getBlockPosition(pos)
+        return bc:getStore():getBlockAt(bp), bp
+end
+local function roundPos(v)
+        return Vector3.new(math.round(v.X / 3) * 3, math.round(v.Y / 3) * 3, math.round(v.Z / 3) * 3)
+end
+local adjacent = {}
+for x = -3, 3, 3 do for y = -3, 3, 3 do for z = -3, 3, 3 do
+        if x ~= 0 or y ~= 0 or z ~= 0 then table.insert(adjacent, Vector3.new(x, y, z)) end
+end end end
+local function hasAdjacent(pos)
+        for _, off in adjacent do
+                if getPlaced(pos + off) then return true end
+        end
+        return false
+end
+
+local placedAt = {}
+local Bridge = feature("Bridge Assist", function(f)
+        if not (BW.placer and BW.BlockController) then
+                error("Block modules not loaded (" .. statusText() .. ")")
+        end
+        f.maid:Add(task.spawn(function()
+                while f.on do
+                        task.wait(0.03)
+                        pcall(function()
+                                local _, root, hum = myParts()
+                                if not root then return end
+                                local tool = handTool()
+                                local blockName = tool and isBlock(tool.Name) and tool.Name or nil
+                                if not blockName then
+                                        if cfg.BASwitch then equip(bestBlock()) end
+                                        return
+                                end
+                                local typing = UIS:GetFocusedTextBox() ~= nil
+                                local tower = cfg.BATower and not typing and UIS:IsKeyDown(Enum.KeyCode.Space)
+                                local move = hum.MoveDirection
+                                if move.Magnitude < 0.1 and not tower then return end
+                                if tower then
+                                        root.AssemblyLinearVelocity = Vector3.new(root.AssemblyLinearVelocity.X, 38, root.AssemblyLinearVelocity.Z)
+                                end
+                                local below = hum.HipHeight + root.Size.Y / 2 + 1.5 -- distance from root to the centre of the block under your feet
+                                for i = cfg.BAExpand, 1, -1 do
+                                        local pos = roundPos(root.Position - Vector3.new(0, below, 0) + move * (i * 3))
+                                        local existing, bp = getPlaced(pos)
+                                        if not existing then
+                                                local wp = bp * 3
+                                                if hasAdjacent(wp) and tick() - (placedAt[wp] or 0) > 0.15 then
+                                                        placedAt[wp] = tick()
+                                                        task.spawn(function()
+                                                                BW.placer.blockType = blockName
+                                                                pcall(BW.placer.placeBlock, BW.placer, bp)
+                                                        end)
+                                                end
+                                        end
+                                end
+                                if math.random() < 0.02 then table.clear(placedAt) end
+                        end)
+                end
+        end))
+end, function() table.clear(placedAt) end)
+
+local Pickup = feature("Pickup Range", function(f)
+        f.maid:Add(task.spawn(function()
+                while f.on do
+                        task.wait(0.15)
+                        pcall(function()
+                                local _, root = myParts()
+                                if not root then return end
+                                for _, v in CS:GetTagged("ItemDrop") do
+                                        if v:IsA("BasePart") and (root.Position - v.Position).Magnitude <= cfg.PickupRange
+                                                and tick() - (v:GetAttribute("ClientDropTime") or 0) >= 2 then
+                                                fire("PickupItemDrop", {itemDrop = v})
+                                        end
+                                end
+                        end)
+                end
+        end))
+end)
+
+local AntiAFK = feature("Anti-AFK", function(f)
+        local VU = svc("VirtualUser")
+        f.maid:Add(lplr.Idled:Connect(function()
+                VU:CaptureController()
+                VU:ClickButton2(Vector2.new())
+        end))
+end)
+
+--// UI
+local Window = WindUI:CreateWindow({
+        Title = "BedWars Lite",
+        Author = "by YOUR_NAME_HERE",
+        Folder = "BedWarsLite",
+        Size = UDim2.fromOffset(520, 380),
+        Theme = "Dark",
+        Transparent = true,
+})
+pcall(function() Window:SetToggleKey(Enum.KeyCode.RightShift) end)
+
+local function T(tab, title, f) tab:Toggle({Title = title, Value = false, Default = false, Callback = function(v) f.set(v) end}) end
+local function C(tab, title, def, cb) tab:Toggle({Title = title, Value = def, Default = def, Callback = cb}) end
+local function S(tab, title, min, max, def, cb, step)
+        tab:Slider({Title = title, Step = step or 1, Value = {Min = min, Max = max, Default = def}, Callback = cb})
+end
+
+local Combat = Window:Tab({Title = "Combat", Icon = "swords"})
+T(Combat, "Killaura (Auto Kill)", Aura)
+S(Combat, "Aura Range", 1, 30, cfg.KARange, function(v) cfg.KARange = v end)
+S(Combat, "Aura Max Targets", 1, 5, cfg.KATargets, function(v) cfg.KATargets = v end)
+Combat:Dropdown({Title = "Aura Target Priority", Values = {"Distance", "Health"}, Value = "Distance", Callback = function(v) cfg.KASort = v end})
+C(Combat, "Aura: auto equip sword", cfg.KAEquip, function(v) cfg.KAEquip = v end)
+C(Combat, "Aura: only while holding attack", cfg.KAHold, function(v) cfg.KAHold = v end)
+T(Combat, "AutoClicker (auto hit)", AutoClick)
+S(Combat, "Clicker CPS", 1, 20, cfg.CPS, function(v) cfg.CPS = v end)
+S(Combat, "Clicker Range", 3, 18, cfg.ACRange, function(v) cfg.ACRange = v end)
+C(Combat, "Clicker: hold attack to click", cfg.ACHold, function(v) cfg.ACHold = v end)
+C(Combat, "Clicker: guaranteed hit (nearest enemy)", cfg.ACForce, function(v) cfg.ACForce = v end)
+C(Combat, "Clicker: auto equip sword", cfg.ACEquip, function(v) cfg.ACEquip = v end)
+T(Combat, "Reach", Reach)
+S(Combat, "Reach Range", 1, 18, cfg.ReachRange, function(v) cfg.ReachRange = v restart(Reach) end)
+T(Combat, "HitBoxes", Hit)
+Combat:Dropdown({Title = "HitBox Mode", Values = {"Player", "Sword"}, Value = "Player", Callback = function(v) cfg.HitMode = v restart(Hit) end})
+S(Combat, "HitBox Size", 1, 14.4, cfg.HitSize, function(v)
+        cfg.HitSize = v
+        if Hit.on and cfg.HitMode == "Sword" then hbSword(v / 3) end
+end, 0.1)
+T(Combat, "Velocity (anti-knockback)", Vel)
+S(Combat, "Velocity Horizontal %", 0, 100, cfg.VelH, function(v) cfg.VelH = v end)
+S(Combat, "Velocity Vertical %", 0, 100, cfg.VelV, function(v) cfg.VelV = v end)
+
+local Move = Window:Tab({Title = "Movement", Icon = "zap"})
+T(Move, "Speed", Speed)
+S(Move, "Speed Value", 1, 40, cfg.Speed, function(v) cfg.Speed = v end)
+Move:Toggle({Title = "Infinite Jump", Value = false, Default = false, Callback = function(v) jumpFlags.inf = v jumpRefresh() end})
+Move:Toggle({Title = "Double Jump", Value = false, Default = false, Callback = function(v) jumpFlags.dbl = v jumpRefresh() end})
+S(Move, "Extra Jumps (Double Jump)", 1, 5, cfg.ExtraJumps, function(v) cfg.ExtraJumps = v end)
+S(Move, "Air Jump Power", 20, 80, cfg.JumpPower, function(v) cfg.JumpPower = v end)
+T(Move, "NoFall", NoFall)
+T(Move, "Auto Sprint", AutoSprint)
+
+local Visuals = Window:Tab({Title = "ESP", Icon = "eye"})
+Visuals:Toggle({Title = "Box ESP (box + health bar)", Value = false, Default = false, Callback = espToggle("Box", "Box ESP", true)})
+Visuals:Toggle({Title = "Line ESP (tracers)", Value = false, Default = false, Callback = espToggle("Line", "Line ESP", true)})
+Visuals:Toggle({Title = "Skeleton ESP", Value = false, Default = false, Callback = espToggle("Skel", "Skeleton ESP", true)})
+Visuals:Toggle({Title = "Hologram ESP", Value = false, Default = false, Callback = espToggle("Holo", "Hologram ESP", false)})
+Visuals:Toggle({Title = "Info (name / HP / distance)", Value = false, Default = false, Callback = espToggle("Info", "Info", true)})
+Visuals:Toggle({Title = "Show teammates", Value = false, Default = false, Callback = function(v) ESP.Allies = v end})
+S(Visuals, "Max Distance", 50, 1000, ESP.Max, function(v) ESP.Max = v end, 10)
+Visuals:Colorpicker({Title = "ESP Color", Default = ESP.Color, Callback = function(c) ESP.Color = c end})
+
+local Game = Window:Tab({Title = "BedWars", Icon = "bed"})
+T(Game, "Bridge Assist", Bridge)
+S(Game, "Bridge Expand", 1, 3, cfg.BAExpand, function(v) cfg.BAExpand = v end)
+C(Game, "Bridge: Tower (hold Space)", cfg.BATower, function(v) cfg.BATower = v end)
+C(Game, "Bridge: auto-select block", cfg.BASwitch, function(v) cfg.BASwitch = v end)
+T(Game, "Bed ESP", BedESP)
+T(Game, "Pickup Range", Pickup)
+S(Game, "Pickup Distance", 1, 10, cfg.PickupRange, function(v) cfg.PickupRange = v end)
+T(Game, "Anti-AFK", AntiAFK)
+
+local Settings = Window:Tab({Title = "Settings", Icon = "settings"})
+Settings:Button({Title = "Show module status", Callback = function() notify("Status", statusText(), 10) print("[BWLite] " .. statusText()) end})
+
+local function unload()
+        for _, f in features do f.set(false) end
+        jumpFlags.inf, jumpFlags.dbl = false, false
+        jumpRefresh()
+        ESP.Box, ESP.Line, ESP.Skel, ESP.Holo, ESP.Info = false, false, false, false, false
+        espRefresh()
+        rootMaid:Clean()
+        pcall(function() Window:Destroy() end)
+        shared.BWLite = nil
+end
+Settings:Button({Title = "Unload script", Callback = unload})
+shared.BWLite = {Unload = unload}
+
+pcall(function() Window:SelectTab(1) end)
+notify("BedWars Lite v2", "Loaded. Toggle menu: RightShift.", 4)
