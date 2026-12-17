@@ -44,14 +44,38 @@ local G = {
 -- arquivos ---------------------------------------------------------------
 
 local FOLDER = "DripRotas"
-local SIZE_FILE = FOLDER .. "/tamanho.txt"
-local canFS = (writefile and readfile and isfile and makefolder and isfolder and listfiles) and true or false
+local canFS = (writefile and readfile) and true or false
+local hasFolder = (makefolder and isfolder) and true or false
+local PREFIX = hasFolder and (FOLDER .. "/") or (FOLDER .. "_")
+local SIZE_FILE = PREFIX .. "tamanho2.txt"
+local INDEX_FILE = PREFIX .. "lista.txt"
 
 local function ensureFolder()
-    if not canFS then return end
+    if not hasFolder then return end
     pcall(function()
         if not isfolder(FOLDER) then makefolder(FOLDER) end
     end)
+end
+
+local function readText(path)
+    local ok, content = pcall(readfile, path)
+    if ok and type(content) == "string" then return content end
+    return nil
+end
+
+local function readIndex()
+    local list = {}
+    for line in (readText(INDEX_FILE) or ""):gmatch("[^\r\n]+") do
+        table.insert(list, line)
+    end
+    return list
+end
+
+local function addToIndex(path)
+    local list = readIndex()
+    if table.find(list, path) then return end
+    table.insert(list, path)
+    pcall(writefile, INDEX_FILE, table.concat(list, "\n"))
 end
 
 local function safeName(name)
@@ -147,54 +171,72 @@ local savedRoutes = {}
 local function saveToDisk(name, entry)
     if not canFS then return false end
     ensureFolder()
-    local ok = pcall(function()
-        local json = HttpService:JSONEncode({
+    local ok, saved = pcall(function()
+        local content = encode(HttpService:JSONEncode({
             Name = name,
             Duracao = entry.Duracao,
             Pontos = entry.Pontos,
             Data = compress(entry.Data),
-        })
-        writefile(entry.File, encode(json))
+        }))
+        writefile(entry.File, content)
+        return readfile(entry.File) == content
     end)
-    return ok
+    if ok and saved then
+        addToIndex(entry.File)
+        return true
+    end
+    return false
 end
 
 local function deleteFromDisk(entry)
     if not canFS or not entry.File then return end
-    pcall(function()
-        if delfile and isfile(entry.File) then delfile(entry.File) end
-    end)
+    if not (delfile and pcall(delfile, entry.File)) then
+        pcall(writefile, entry.File, "")
+    end
 end
 
 local function loadAllFromDisk()
     if not canFS then return 0 end
     ensureFolder()
-    local count = 0
-    local ok, files = pcall(function() return listfiles(FOLDER) end)
-    if not ok or type(files) ~= "table" then return 0 end
-    for _, path in ipairs(files) do
-        if tostring(path):sub(-5) == ".drip" then
-            pcall(function()
-                local plain = decode(readfile(path))
-                if not plain then return end
-                local decoded = HttpService:JSONDecode(plain)
-                if type(decoded) == "table" and type(decoded.Data) == "table" and #decoded.Data > 0 then
-                    local name = decoded.Name or tostring(path):match("([^/\\]+)%.drip$") or "rota"
-                    local base, n = name, 2
-                    while savedRoutes[name] do
-                        name = base .. "_" .. n
-                        n = n + 1
-                    end
-                    savedRoutes[name] = {
-                        Duracao = decoded.Duracao or 0,
-                        Pontos = decoded.Pontos or #decoded.Data,
-                        Data = decoded.Data,
-                        File = path,
-                    }
-                    count = count + 1
-                end
-            end)
+    local paths, seen = {}, {}
+    local function addPath(path)
+        path = tostring(path)
+        local file = path:match("[^/\\]+$")
+        if file and file:sub(-5) == ".drip" and not seen[file] then
+            seen[file] = true
+            table.insert(paths, path)
         end
+    end
+    for _, path in ipairs(readIndex()) do addPath(path) end
+    if listfiles then
+        local ok, files = pcall(listfiles, hasFolder and FOLDER or "")
+        if ok and type(files) == "table" then
+            for _, path in ipairs(files) do addPath(path) end
+        end
+    end
+
+    local count = 0
+    for _, path in ipairs(paths) do
+        pcall(function()
+            local plain = decode(readText(path) or readText(PREFIX .. path:match("[^/\\]+$")) or "")
+            if not plain then return end
+            local decoded = HttpService:JSONDecode(plain)
+            if type(decoded) == "table" and type(decoded.Data) == "table" and #decoded.Data > 0 then
+                local name = decoded.Name or "rota"
+                local base, n = name, 2
+                while savedRoutes[name] do
+                    name = base .. "_" .. n
+                    n = n + 1
+                end
+                savedRoutes[name] = {
+                    Duracao = decoded.Duracao or 0,
+                    Pontos = decoded.Pontos or #decoded.Data,
+                    Data = decoded.Data,
+                    File = path,
+                }
+                count = count + 1
+            end
+        end)
     end
     return count
 end
@@ -354,15 +396,13 @@ local FloatStroke = stroke(FloatButton, C.White, 1.6)
 label(FloatButton, "GR", UDim2.new(1, 0, 1, 0), UDim2.new(), 14, C.Text,
     Enum.Font.GothamBlack, Enum.TextXAlignment.Center)
 
-local WIDTH, HEIGHT = 400, 210
+local WIDTH, HEIGHT = 400, 252
 
 local viewport = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(800, 400)
-local userScale = math.clamp(math.min(viewport.X / 520, viewport.Y / 380), 0.6, 1)
+local userScale = math.clamp(math.min(viewport.X / 580, viewport.Y / 480), 0.55, 0.8)
 if canFS then
     pcall(function()
-        if isfile(SIZE_FILE) then
-            userScale = math.clamp(tonumber(readfile(SIZE_FILE)) or userScale, 0.5, 1.3)
-        end
+        userScale = math.clamp(tonumber(readText(SIZE_FILE)) or userScale, 0.5, 1.3)
     end)
 end
 
@@ -437,17 +477,31 @@ for _, rot in ipairs({ 45, -45 }) do
     }, CloseBtn)
 end
 
-local function panel(x)
-    local p = new("Frame", {
-        Size = UDim2.new(0, 186, 0, 160),
-        Position = UDim2.new(0, x, 0, 40),
-        BackgroundTransparency = 1,
+local function panel(x, title)
+    local card = new("Frame", {
+        Size = UDim2.new(0, 189, 0, 184),
+        Position = UDim2.new(0, x, 0, 37),
+        BorderSizePixel = 0,
     }, MainFrame)
-    return p
+    corner(card, 11)
+    gradient(card, G.Panel)
+    stroke(card, C.Line, 1, 0.3)
+    label(card, title, UDim2.new(1, -16, 0, 22), UDim2.new(0, 9, 0, 2), 11, C.Text, Enum.Font.GothamBold)
+    new("Frame", {
+        Size = UDim2.new(1, -16, 0, 1),
+        Position = UDim2.new(0, 8, 0, 24),
+        BackgroundColor3 = C.Line,
+        BorderSizePixel = 0,
+    }, card)
+    return new("Frame", {
+        Size = UDim2.new(1, -14, 0, 154),
+        Position = UDim2.new(0, 7, 0, 29),
+        BackgroundTransparency = 1,
+    }, card)
 end
 
-local Left = panel(10)
-local Right = panel(204)
+local Left = panel(7, "Gravar nova rota")
+local Right = panel(204, "Rotas salvas")
 
 local TimerFrame = new("Frame", { Size = UDim2.new(1, 0, 0, 52), BorderSizePixel = 0 }, Left)
 corner(TimerFrame, 10)
@@ -630,31 +684,43 @@ makeDraggable(TitleBar, MainFrame)
 track(CloseBtn.MouseButton1Click:Connect(function() setOpen(false) end))
 
 local Grip = new("Frame", {
-    Size = UDim2.new(0, 30, 0, 30),
-    AnchorPoint = Vector2.new(0.5, 0.5),
-    Position = UDim2.new(1, -8, 1, -8),
-    BackgroundTransparency = 1,
+    Size = UDim2.new(0, 132, 0, 24),
+    Position = UDim2.new(1, -139, 1, -27),
+    BorderSizePixel = 0,
     Active = true,
     ZIndex = 8,
 }, MainFrame)
-for _, l in ipairs({ { 13, 16 }, { 16, 10 }, { 19, 4 } }) do
+corner(Grip, 8)
+gradient(Grip, G.Button)
+local GripStroke = stroke(Grip, C.Shine, 1, 0.35)
+local GripLabel = label(Grip, "", UDim2.new(1, -30, 1, 0), UDim2.new(0, 8, 0, 0), 10, C.Text, Enum.Font.GothamBold)
+for _, l in ipairs({ { 9, 15 }, { 12, 10 }, { 15, 4 } }) do
     new("Frame", {
         AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.new(0, l[1], 0, l[1]),
+        Position = UDim2.new(1, l[1] - 24, 0, l[1] + 1),
         Size = UDim2.new(0, l[2], 0, 2),
         Rotation = -45,
         BackgroundColor3 = C.Shine,
         BorderSizePixel = 0,
     }, Grip)
 end
+label(MainFrame, "Segure o botão ao lado e arraste", UDim2.new(1, -156, 0, 24), UDim2.new(0, 11, 1, -27), 10, C.TextDim)
+
+local function showSize()
+    GripLabel.Text = string.format("Tamanho %d%%", math.floor(userScale * 100 + 0.5))
+end
+showSize()
 
 local startScale = userScale
 onDrag(Grip, function()
     startScale = userScale
+    tween(GripStroke, 0.15, { Transparency = 0, Thickness = 2 })
 end, function(d)
     userScale = math.clamp(startScale + (d.X + d.Y) / (WIDTH + HEIGHT), 0.5, 1.3)
     MainScale.Scale = userScale
+    showSize()
 end, function()
+    tween(GripStroke, 0.2, { Transparency = 0.35, Thickness = 1 })
     if canFS then
         ensureFolder()
         pcall(writefile, SIZE_FILE, tostring(rnd(userScale, 2)))
@@ -742,25 +808,17 @@ end
 
 local function walkToStart(hum, hrp, animator, target, token)
     local walk = getOrLoadTrack(animator, WALK_ID)
-    local run = getOrLoadTrack(animator, RUN_ID)
     local function distance()
         local d = target - hrp.Position
         return Vector3.new(d.X, 0, d.Z).Magnitude
     end
     savedWalkSpeed = hum.WalkSpeed
-    local limit = os.clock() + distance() / 9 + 4
+    local limit = os.clock() + distance() / 16 + 5
 
     while token == playToken and distance() > 1.8 and os.clock() < limit do
-        local far = distance() > 10
-        local speed = far and 16 or 9
-        hum.WalkSpeed = speed
+        hum.WalkSpeed = 16
         hum:MoveTo(target)
-        useMoveTrack(far and run or walk)
-        if moveTrack then
-            local v = hrp.AssemblyLinearVelocity
-            local real = Vector3.new(v.X, 0, v.Z).Magnitude
-            pcall(function() moveTrack:AdjustSpeed(math.clamp(real / speed, 0.6, 1.3)) end)
-        end
+        useMoveTrack(walk)
         RunService.Heartbeat:Wait()
     end
 
@@ -887,6 +945,8 @@ local function playRoute(data)
     end)
 end
 
+local askName
+
 local function finishRecording()
     isRecording = false
     if recordingConnection then
@@ -896,6 +956,7 @@ local function finishRecording()
     stopTimer()
     setRecordLook("Gravar", G.Main)
     setStatus(string.format("%.2fs  |  %d pontos", timerFrozen, #recordedData), "ok")
+    if #recordedData > 0 and askName then askName() end
 end
 
 track(RecordBtn.MouseButton1Click:Connect(function()
@@ -908,6 +969,8 @@ track(RecordBtn.MouseButton1Click:Connect(function()
     if not hrp or not hum then setStatus("Sem personagem", "warn") return end
 
     isRecording = true
+    local popup = ScreenGui:FindFirstChild("SavePopup")
+    if popup then popup.Visible = false end
     recordedData = {}
     local startTime = os.clock()
     startTimer()
@@ -1052,6 +1115,7 @@ end))
 -- popup de salvar --------------------------------------------------------
 
 local RenamePopup = new("Frame", {
+    Name = "SavePopup",
     Size = UDim2.new(0, 220, 0, 104),
     AnchorPoint = Vector2.new(0.5, 0.5),
     Position = UDim2.new(0.5, 0, 0.3, 0),
@@ -1089,14 +1153,17 @@ local RenameOK = makeButton(RenamePopup, "Salvar", G.Main,
 local RenameCancel = makeButton(RenamePopup, "Cancelar", G.Button,
     UDim2.new(0.5, -14, 0, 28), UDim2.new(0.5, 4, 0, 67))
 
-track(SaveBtn.MouseButton1Click:Connect(function()
-    if isRecording then setStatus("Pare a gravação antes", "warn") return end
-    if #recordedData == 0 then setStatus("Nada gravado", "warn") return end
+askName = function()
     RenameBox.Text = "rota_" .. os.date("%H%M%S")
     RenamePopup.Visible = true
     PopupScale.Scale = 0.85
     tween(PopupScale, 0.3, { Scale = 1 }, Enum.EasingStyle.Back)
-    RenameBox:CaptureFocus()
+end
+
+track(SaveBtn.MouseButton1Click:Connect(function()
+    if isRecording then setStatus("Pare a gravação antes", "warn") return end
+    if #recordedData == 0 then setStatus("Nada gravado", "warn") return end
+    askName()
 end))
 
 track(RenameCancel.MouseButton1Click:Connect(function()
@@ -1112,8 +1179,8 @@ track(RenameOK.MouseButton1Click:Connect(function()
     local function taken(n)
         if savedRoutes[n] then return true end
         if canFS then
-            local ok, exists = pcall(function() return isfile(fileFor(n)) end)
-            if ok and exists then return true end
+            local content = readText(fileFor(n))
+            if content and content ~= "" then return true end
         end
         return false
     end
@@ -1137,9 +1204,9 @@ track(RenameOK.MouseButton1Click:Connect(function()
     if not canFS then
         setStatus("Salva só nesta sessão", "warn")
     elseif saveToDisk(name, entry) then
-        setStatus("Salva: " .. name, "ok")
+        setStatus("Salva no arquivo: " .. name, "ok")
     else
-        setStatus("Falha ao gravar arquivo", "warn")
+        setStatus("Não salvou no arquivo", "warn")
     end
 end))
 
