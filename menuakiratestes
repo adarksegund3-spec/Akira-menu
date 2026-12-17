@@ -76,8 +76,7 @@ end
 
 local function weld(base, part, offset)
     part.CFrame = base.CFrame * offset
-    local w = new("Weld", { Part0 = base, Part1 = part, C0 = offset }, part)
-    return w
+    return new("Weld", { Part0 = base, Part1 = part, C0 = offset }, part)
 end
 
 local function buildDrone()
@@ -113,30 +112,45 @@ local function buildDrone()
     end
 
     local metal, plastic, neon = Enum.Material.Metal, Enum.Material.Plastic, Enum.Material.Neon
+    local glass = Enum.Material.Glass
     local at, rot, V = CFrame.new, CFrame.Angles, Vector3.new
 
     -- fuselagem
     box(core, V(1.75, 0.44, 3), at(0, -0.14, 0), COLOR.carbon)
-    box(core, V(1.54, 0.34, 2.3), at(0, 0.24, 0.15), COLOR.graphite)
+    box(core, V(1.54, 0.34, 2.3), at(0, 0.24, 0.15), COLOR.graphite).Reflectance = 0.04
     box(core, V(1.54, 0.24, 0.85), at(0, 0.21, -1.17) * rot(math.rad(-22), 0, 0), COLOR.graphite)
     box(core, V(1.54, 0.24, 0.65), at(0, 0.23, 1.44) * rot(math.rad(22), 0, 0), COLOR.graphite)
-    box(core, V(1.1, 0.06, 1.2), at(0, 0.43, 0.2), COLOR.carbon)
+    box(core, V(1.1, 0.06, 1.2), at(0, 0.43, 0.2), COLOR.carbon).Reflectance = 0.08
+    -- saídas de ar e parafusos do topo
+    for i = 0, 4 do
+        box(core, V(0.7, 0.015, 0.045), at(0, 0.466, -0.3 + i * 0.11), COLOR.glass)
+    end
+    for _, x in ipairs({ -0.48, 0.48 }) do
+        for _, z in ipairs({ -0.32, 0.72 }) do
+            tube(core, 0.03, 0.08, at(x, 0.47, z), COLOR.steel, metal)
+        end
+    end
     for _, side in ipairs({ -1, 1 }) do
         tube(core, 3, 0.44, at(side * 0.875, -0.14, 0), COLOR.carbon, nil, "z")
+        sphere(core, 0.44, at(side * 0.875, -0.14, -1.5), COLOR.carbon)
         tube(core, 2.3, 0.34, at(side * 0.77, 0.24, 0.15), COLOR.graphite, nil, "z")
         box(core, V(0.03, 0.02, 2.2), at(side * 0.57, 0.465, 0.2), COLOR.steel, metal)
+        box(core, V(0.02, 0.025, 2.7), at(side * 1.1, -0.2, 0), COLOR.steel, metal)
         for i = 0, 5 do
             box(core, V(0.03, 0.1, 0.06), at(side * 1.09, -0.08, -0.35 + i * 0.16), COLOR.gunmetal, metal)
         end
         -- antenas e trem de pouso
         tube(core, 0.75, 0.05, at(side * 0.5, 0.75, 1.3) * rot(math.rad(18), 0, math.rad(-side * 14)), COLOR.carbon)
+        sphere(core, 0.09, at(side * 0.59, 1.1, 1.42), COLOR.gunmetal)
         for _, z in ipairs({ -0.45, 0.95 }) do
             box(core, V(0.09, 0.62, 0.11), at(side * 0.86, -0.62, z) * rot(0, 0, math.rad(side * 10)), COLOR.graphite, plastic)
+            tube(core, 0.22, 0.16, at(side * 0.93, -0.94, z), COLOR.gunmetal, plastic, "z")
         end
         tube(core, 2.1, 0.1, at(side * 0.93, -0.94, 0.25), COLOR.carbon, plastic, "z")
-        -- sensores de obstáculo
+        -- sensores e faróis frontais
         tube(core, 0.08, 0.2, at(side * 0.45, 0.02, -1.53), COLOR.gunmetal, metal, "z")
-        tube(core, 0.09, 0.12, at(side * 0.45, 0.02, -1.54), COLOR.glass, Enum.Material.Glass, "z")
+        tube(core, 0.09, 0.12, at(side * 0.45, 0.02, -1.54), COLOR.glass, glass, "z").Reflectance = 0.25
+        box(core, V(0.22, 0.05, 0.03), at(side * 0.7, -0.22, -1.51), COLOR.white, neon)
     end
 
     -- GPS
@@ -148,11 +162,13 @@ local function buildDrone()
     box(core, V(0.8, 0.12, 0.5), at(0, -0.42, -1.3), COLOR.gunmetal, metal)
     for _, side in ipairs({ -1, 1 }) do
         box(core, V(0.07, 0.5, 0.12), at(side * 0.36, -0.66, -1.5), COLOR.graphite, metal)
+        tube(core, 0.1, 0.17, at(side * 0.4, -0.7, -1.55) * rot(0, math.pi / 2, 0), COLOR.steel, metal, "z")
     end
-    box(core, V(0.6, 0.46, 0.5), at(0, -0.7, -1.62), COLOR.carbon)
+    box(core, V(0.6, 0.46, 0.5), at(0, -0.7, -1.62), COLOR.carbon).Reflectance = 0.05
     tube(core, 0.12, 0.44, at(0, -0.7, -1.9), COLOR.gunmetal, metal, "z")
-    tube(core, 0.08, 0.32, at(0, -0.7, -1.95), COLOR.glass, Enum.Material.Glass, "z").Reflectance = 0.2
-    sphere(core, 0.08, at(0.05, -0.65, -1.98), COLOR.steel, Enum.Material.Glass)
+    tube(core, 0.05, 0.39, at(0, -0.7, -1.94), COLOR.steel, metal, "z")
+    tube(core, 0.08, 0.32, at(0, -0.7, -1.95), COLOR.glass, glass, "z").Reflectance = 0.3
+    sphere(core, 0.08, at(0.05, -0.65, -1.98), COLOR.steel, glass)
 
     -- bateria
     box(core, V(1.3, 0.3, 1.5), at(0, -0.49, 0.65), COLOR.graphite)
@@ -171,8 +187,12 @@ local function buildDrone()
 
         box(core, V(0.4, 0.24, 2.7), on(0, 0, -2.35), COLOR.carbon, plastic)
         box(core, V(0.22, 0.05, 2), on(0, 0.14, -2.45), COLOR.graphite)
+        tube(core, 2.1, 0.07, on(0.21, -0.02, -2.4), COLOR.glass, nil, "z")
         box(core, V(0.62, 0.34, 0.5), on(0, 0, -1.55), COLOR.gunmetal, metal)
         tube(core, 0.4, 0.14, on(0, 0, -1.55), COLOR.steel, metal)
+        for _, x in ipairs({ -0.22, 0.22 }) do
+            tube(core, 0.03, 0.08, on(x, 0.18, -1.55), COLOR.silver, metal)
+        end
 
         tube(core, 0.16, 0.95, on(0, 0.05, -3.55), COLOR.graphite, metal)
         tube(core, 0.42, 0.8, on(0, 0.34, -3.55), COLOR.carbon, metal)
@@ -207,15 +227,17 @@ local function buildDrone()
         table.insert(drone.props, { weld = motor, base = base, dir = dir, disc = disc })
     end
 
-    -- placa traseira
-    local plate = box(core, V(1.5, 0.46, 0.05), at(0, -0.06, 1.525), COLOR.carbon)
+    -- módulo traseiro: a placa fica na frente de tudo, sem nada cobrindo o nome
+    box(core, V(1.4, 0.4, 0.42), at(0, -0.16, 1.62), COLOR.graphite)
+    box(core, V(1.64, 0.48, 0.04), at(0, -0.16, 1.83), COLOR.steel, metal)
+    local plate = box(core, V(1.56, 0.4, 0.04), at(0, -0.16, 1.86), COLOR.carbon)
     local gui = new("SurfaceGui", {
         Face = Enum.NormalId.Back, Adornee = plate, LightInfluence = 0,
         SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud, PixelsPerStud = 300,
     }, plate)
     new("TextLabel", {
-        BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Text = "ANGEL",
-        Font = Enum.Font.GothamBlack, TextScaled = true, TextColor3 = COLOR.silver,
+        BackgroundTransparency = 1, Position = UDim2.fromScale(0.04, 0.1), Size = UDim2.fromScale(0.92, 0.8),
+        Text = "Owner: angel", Font = Enum.Font.GothamBlack, TextScaled = true, TextColor3 = COLOR.white,
     }, gui)
     drone.gui = gui
 
@@ -287,6 +309,11 @@ local function drag(handle, onStart, onMove, onEnd)
     end))
 end
 
+local function sweep(g, time, pause)
+    TweenService:Create(g, TweenInfo.new(time, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, false, pause),
+        { Offset = Vector2.new(1, 0) }):Play()
+end
+
 local function shimmer(obj)
     local line = new("UIStroke", { Color = Color3.new(1, 1, 1), Thickness = 1.3,
         ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, obj)
@@ -299,8 +326,23 @@ local function shimmer(obj)
         }),
         Offset = Vector2.new(-1, 0), Rotation = 20,
     }, line)
-    TweenService:Create(g, TweenInfo.new(2.8, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, false, 1.5),
-        { Offset = Vector2.new(1, 0) }):Play()
+    sweep(g, 2.8, 1.5)
+
+    -- brilho leve passando por dentro do menu (atrás dos botões)
+    local glow = new("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1),
+        BorderSizePixel = 0, ZIndex = 0 }, obj)
+    round(glow, 14)
+    local shine = new("UIGradient", {
+        Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 1),
+            NumberSequenceKeypoint.new(0.4, 1),
+            NumberSequenceKeypoint.new(0.5, 0.87),
+            NumberSequenceKeypoint.new(0.6, 1),
+            NumberSequenceKeypoint.new(1, 1),
+        }),
+        Offset = Vector2.new(-1, 0), Rotation = 20,
+    }, glow)
+    sweep(shine, 2.4, 1.2)
 end
 
 local goToDrone
@@ -393,8 +435,7 @@ local function buildUI()
             Size = UDim2.fromOffset(l[2], 2), Rotation = -45, BackgroundColor3 = COLOR.silver,
             BorderSizePixel = 0 }, grip)
     end
-    local status = text(panel, "Arraste o botão ao lado", 11, H - 27, 160, 20, 9, COLOR.dim)
-    status.TextXAlignment = Enum.TextXAlignment.Left
+    text(panel, "Arraste o botão ao lado", 11, H - 27, 160, 20, 9, COLOR.dim).TextXAlignment = Enum.TextXAlignment.Left
 
     local function showSize()
         gripText.Text = ("Tamanho %d%%"):format(math.floor(scale.Scale * 100 + 0.5))
@@ -414,19 +455,7 @@ local function buildUI()
         panel.Position = UDim2.fromOffset(startPos.X.Offset + delta.X, startPos.Y.Offset + delta.Y)
     end)
 
-    local token = 0
-    local function say(message, color)
-        token += 1
-        local mine = token
-        status.Text, status.TextColor3 = message, color or COLOR.dim
-        task.delay(3, function()
-            if mine == token then
-                status.Text, status.TextColor3 = "Arraste o botão ao lado", COLOR.dim
-            end
-        end)
-    end
-
-    return { gui = gui, panel = panel, scale = scale, alt = alt, spd = spd, dist = dist, say = say }
+    return { gui = gui, panel = panel, scale = scale, alt = alt, spd = spd, dist = dist }
 end
 
 -- voo --------------------------------------------------------------------
@@ -537,6 +566,7 @@ local function takeOff()
     local drone = buildDrone()
     local params = RaycastParams.new()
     params.FilterType = Enum.RaycastFilterType.Exclude
+    params.RespectCanCollide = true
 
     local look = root.CFrame.LookVector
     flight = {
@@ -583,29 +613,30 @@ local function takeOff()
     end)
 end
 
+-- solta o boneco ANTES de teleportar: movido enquanto ancorado, o servidor não recebe a posição
 goToDrone = function()
     local f = flight
     if not f then return end
+    local character = f.root.Parent
+    local hum, root = f.hum, f.root
 
     f.params.FilterDescendantsInstances = ignoreList(f.drone)
     local ground = workspace:Raycast(f.position, Vector3.new(0, -3000, 0), f.params)
     local target = f.position
     if ground then
-        target = ground.Position + Vector3.new(0, f.hum.HipHeight + f.root.Size.Y / 2 + 0.5, 0)
+        target = ground.Position + Vector3.new(0, hum.HipHeight + root.Size.Y / 2 + 0.5, 0)
     end
 
-    f.root.CFrame = CFrame.new(target) * f.root.CFrame.Rotation
-    f.root.AssemblyLinearVelocity = Vector3.zero
-    ui.say("Teleportando...")
+    land()
+    hum:UnequipTools()
+    hum.Sit = false
+    root.Anchored = false
+    RunService.Heartbeat:Wait()
 
-    task.delay(1.5, function()
-        if flight ~= f then return end
-        if (f.root.Position - target).Magnitude < 8 then
-            ui.say("Você está no drone", COLOR.green)
-        else
-            ui.say("O jogo recusou o teleporte", COLOR.red)
-        end
-    end)
+    if not character.Parent or hum.Health <= 0 then return end
+    character:PivotTo(CFrame.new(target) * root.CFrame.Rotation)
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
 end
 
 -- item -------------------------------------------------------------------
