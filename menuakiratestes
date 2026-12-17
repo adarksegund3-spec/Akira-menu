@@ -1,947 +1,372 @@
 --[[
-        BedWars Lite v2  |  Author: ANGEL
-        UI: WindUI (Footagesus) https://github.com/Footagesus/WindUI
-        BedWars access adapted from VapeVoidware/VWRewrite (games/6872274481.lua) - check its license before redistributing.
-
-        v2 changes (why v1 did nothing):
-         - v1 required Knit + debug.getupvalue to load before ANY combat/assist feature could start. On executors with a limited
-           debug library (most mobile ones) that never finished, so every feature refused to enable.
-         - Now the essentials use only replicated data: character.HandInvItem (hand), character.InventoryFolder (items),
-           RemoteEvents found by name (SwordHit / SetInvItem / PickupItemDrop). Knit/SwordController are optional extras.
-         - Bridge Assist fixed: the block row under your feet was computed 1 stud too high (missing root half-height).
-         - Item switching = the game's own hotbar dispatch, or the SetInvItem remote. No fake accessories / GUI edits.
+    NOVA HUB - UI Universal (Arceus X)
+    - Janela arrastavel (mouse/touch) com shimmer azul
+    - 22 abas + aba Games com dropdown (10 jogos)
+    - Os toggles/sliders/botoes chamam Hub.Hooks["Nome"] se existir.
+      Exemplo:  Hub.Hooks["Mostrar FPS"] = function(state) print(state) end
 ]]
 
---// Services
-local cloneref = cloneref or function(o) return o end
-local function svc(n) return cloneref(game:GetService(n)) end
-local Players, RS, Run, UIS, CS, WS, CoreGui = svc("Players"), svc("ReplicatedStorage"), svc("RunService"), svc("UserInputService"), svc("CollectionService"), svc("Workspace"), svc("CoreGui")
-local lplr = Players.LocalPlayer
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local TS = game:GetService("TweenService")
+local RS = game:GetService("RunService")
+local Stats = game:GetService("Stats")
+local LP = Players.LocalPlayer
 
-if shared.BWLite and shared.BWLite.Unload then pcall(shared.BWLite.Unload) end
+local env = (getgenv and getgenv()) or _G
+if env.NovaHub and env.NovaHub.Destroy then pcall(env.NovaHub.Destroy) end
+local Hub = { Flags = {}, Hooks = {}, Conns = {}, Gradients = {} }
+env.NovaHub = Hub
 
---// Maid
-local function newMaid()
-        local m = {tasks = {}}
-        function m:Add(t) table.insert(self.tasks, t) return t end
-        function m:Clean()
-                for _, t in self.tasks do
-                        local ty = typeof(t)
-                        if ty == "RBXScriptConnection" then t:Disconnect()
-                        elseif ty == "Instance" then pcall(game.Destroy, t)
-                        elseif ty == "function" then pcall(t)
-                        elseif ty == "thread" then pcall(task.cancel, t) end
-                end
-                table.clear(self.tasks)
-        end
-        return m
-end
-local rootMaid = newMaid()
+local ok, root = pcall(function() return (gethui and gethui()) or game:GetService("CoreGui") end)
+if not ok or not root then root = LP:WaitForChild("PlayerGui") end
 
---// WindUI
-local okUI, WindUI = pcall(function()
-        return loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
-end)
-if not okUI or not WindUI then warn("[BWLite] Failed to load WindUI: " .. tostring(WindUI)) return end
-
-local function notify(title, content, dur)
-        pcall(function() WindUI:Notify({Title = title, Content = content, Duration = dur or 4}) end)
-end
-local function try(f) local ok, r = pcall(f) return ok and r or nil end
-
---// Config
-local cfg = {
-        -- combat
-        KARange = 18, KATargets = 3, KAHold = false, KAEquip = true, KASort = "Distance",
-        CPS = 9, ACHold = true, ACForce = true, ACRange = 14, ACEquip = true,
-        ReachRange = 18, HitMode = "Player", HitSize = 8,
-        VelH = 0, VelV = 0,
-        -- movement
-        Speed = 23, JumpPower = 42, ExtraJumps = 1,
-        -- bedwars
-        BAExpand = 1, BATower = true, BASwitch = true,
-        PickupRange = 10,
+local C = {
+    bg = Color3.fromRGB(11, 13, 21), side = Color3.fromRGB(15, 18, 29),
+    card = Color3.fromRGB(21, 25, 40), hover = Color3.fromRGB(28, 34, 54),
+    text = Color3.fromRGB(235, 240, 255), dim = Color3.fromRGB(135, 148, 180),
+    accent = Color3.fromRGB(45, 125, 255),
 }
 
---// BedWars optional modules
-local BW = {status = {}}
+local function new(class, props, kids)
+    local o = Instance.new(class)
+    for k, v in pairs(props or {}) do o[k] = v end
+    for _, k in ipairs(kids or {}) do k.Parent = o end
+    return o
+end
+local function corner(p, r) return new("UICorner", { CornerRadius = UDim.new(0, r or 8), Parent = p }) end
+local function pad(p, n) return new("UIPadding", { PaddingTop = UDim.new(0, n), PaddingBottom = UDim.new(0, n), PaddingLeft = UDim.new(0, n), PaddingRight = UDim.new(0, n), Parent = p }) end
+local function tween(o, t, props) TS:Create(o, TweenInfo.new(t, Enum.EasingStyle.Quad), props):Play() end
 
-local function loadModules()
-        local nm = try(function() return RS:WaitForChild("rbxts_include", 10):WaitForChild("node_modules", 10) end)
-        local imod = try(function() return require(RS.TS.item["item-meta"]) end)
-        if imod then
-                local tbl = try(function() return debug.getupvalue(imod.getItemMeta, 1) end)
-                if type(tbl) == "table" then BW.ItemMeta = tbl else BW.ItemMetaFn = imod.getItemMeta end
-        end
-        BW.Store = try(function() return require(lplr.PlayerScripts.TS.ui.store).ClientStore end)
-        BW.CombatConstant = try(function() return require(RS.TS.combat["combat-constant"]).CombatConstant end)
-        if nm then
-                BW.BlockController = try(function() return require(nm["@easy-games"]["block-engine"].out).BlockEngine end)
-                BW.BlockPlacer = try(function() return require(nm["@easy-games"]["block-engine"].out.client.placement["block-placer"]).BlockPlacer end)
-        end
-        BW.BlockEngine = try(function() return require(lplr.PlayerScripts.TS.lib["block-engine"]["client-block-engine"]).ClientBlockEngine end)
-        if BW.BlockPlacer and BW.BlockEngine then
-                BW.placer = try(function() return BW.BlockPlacer.new(BW.BlockEngine, "wool_white") end)
-        end
+---------------------------------------------------------------- THEMES / SHIMMER
+local Themes = {
+    Azul = { Color3.fromRGB(15, 60, 190), Color3.fromRGB(110, 185, 255) },
+    Ciano = { Color3.fromRGB(0, 110, 160), Color3.fromRGB(110, 240, 255) },
+    Roxo = { Color3.fromRGB(70, 30, 170), Color3.fromRGB(190, 140, 255) },
+    Gelo = { Color3.fromRGB(70, 110, 170), Color3.fromRGB(235, 245, 255) },
+}
+local function seq(t)
+    return ColorSequence.new({
+        ColorSequenceKeypoint.new(0, t[1]), ColorSequenceKeypoint.new(0.5, t[2]), ColorSequenceKeypoint.new(1, t[1]),
+    })
+end
+local function shimmer(parent, themeName)
+    local g = new("UIGradient", { Color = seq(Themes[themeName or "Azul"]), Parent = parent, Offset = Vector2.new(-1, 0) })
+    TS:Create(g, TweenInfo.new(2.2, Enum.EasingStyle.Linear, Enum.EasingDirection.InOut, -1), { Offset = Vector2.new(1, 0) }):Play()
+    table.insert(Hub.Gradients, g)
+    return g
+end
+local function applyTheme(name)
+    for _, g in ipairs(Hub.Gradients) do g.Color = seq(Themes[name]) end
+    C.accent = Themes[name][2]
 end
 
-local function findKnit()
-        local mod = try(function() return require(lplr.PlayerScripts.TS.knit) end)
-        if type(mod) == "table" then
-                if rawget(mod, "Controllers") then return mod end
-                if mod.setup then
-                        for i = 1, 30 do
-                                local ok, v = pcall(debug.getupvalue, mod.setup, i)
-                                if ok and type(v) == "table" and rawget(v, "Controllers") then return v end
-                        end
-                end
+---------------------------------------------------------------- GUI BASE
+local gui = new("ScreenGui", { Name = "NovaHub", ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 999, Parent = root })
+function Hub.Destroy() for _, c in ipairs(Hub.Conns) do pcall(function() c:Disconnect() end) end gui:Destroy() end
+
+local main = new("Frame", { Name = "Main", Parent = gui, Size = UDim2.fromOffset(540, 320), Position = UDim2.new(0.5, -270, 0.5, -160), BackgroundColor3 = C.bg, ClipsDescendants = true })
+corner(main, 12)
+new("UIStroke", { Parent = main, Color = Color3.fromRGB(40, 70, 140), Thickness = 1.2 })
+
+local top = new("Frame", { Parent = main, Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = C.side })
+local bar = new("Frame", { Parent = top, Size = UDim2.new(1, 0, 0, 2), Position = UDim2.new(0, 0, 1, -2), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0 })
+shimmer(bar)
+local title = new("TextLabel", { Parent = top, BackgroundTransparency = 1, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(0, 200, 1, 0), Text = "NOVA HUB", Font = Enum.Font.GothamBlack, TextSize = 17, TextColor3 = Color3.new(1, 1, 1), TextXAlignment = Enum.TextXAlignment.Left })
+shimmer(title)
+new("TextLabel", { Parent = top, BackgroundTransparency = 1, Position = UDim2.fromOffset(105, 0), Size = UDim2.new(0, 120, 1, 0), Text = "v1.0 | Arceus X", Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = C.dim, TextXAlignment = Enum.TextXAlignment.Left })
+
+local function topBtn(txt, x, color)
+    local b = new("TextButton", { Parent = top, Size = UDim2.fromOffset(26, 22), Position = UDim2.new(1, x, 0.5, -11), BackgroundColor3 = color, Text = txt, Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = Color3.new(1, 1, 1), AutoButtonColor = true })
+    corner(b, 6)
+    return b
+end
+local closeB = topBtn("X", -34, Color3.fromRGB(200, 60, 70))
+local minB = topBtn("-", -66, Color3.fromRGB(45, 90, 200))
+
+-- drag
+local function drag(handle, target)
+    local dragging, start, sp
+    table.insert(Hub.Conns, handle.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            dragging, start, sp = true, i.Position, target.Position
+            i.Changed:Connect(function() if i.UserInputState == Enum.UserInputState.End then dragging = false end end)
         end
-        if getgc then
-                return try(function()
-                        for _, v in getgc(true) do
-                                if type(v) == "table" and rawget(v, "Controllers") and rawget(v, "Start") then return v end
-                        end
-                end)
+    end))
+    table.insert(Hub.Conns, UIS.InputChanged:Connect(function(i)
+        if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            local d = i.Position - start
+            target.Position = UDim2.new(sp.X.Scale, sp.X.Offset + d.X, sp.Y.Scale, sp.Y.Offset + d.Y)
         end
+    end))
 end
+drag(top, main)
 
-local function loadKnit()
-        local t, Knit = tick(), nil
-        repeat
-                Knit = findKnit()
-                if Knit then break end
-                task.wait(0.5)
-        until tick() - t > 25
-        if not Knit then return end
-        t = tick()
-        repeat task.wait(0.3) until try(function() return Knit.Controllers.SwordController end) or tick() - t > 25
-        BW.Knit = Knit
-        BW.Sword = try(function() return Knit.Controllers.SwordController end)
-        BW.Sprint = try(function() return Knit.Controllers.SprintController end)
+local side = new("ScrollingFrame", { Parent = main, Position = UDim2.fromOffset(0, 38), Size = UDim2.new(0, 134, 1, -38), BackgroundColor3 = C.side, BorderSizePixel = 0, ScrollBarThickness = 2, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new() })
+new("UIListLayout", { Parent = side, Padding = UDim.new(0, 3) })
+pad(side, 6)
+local content = new("Frame", { Parent = main, Position = UDim2.fromOffset(134, 38), Size = UDim2.new(1, -134, 1, -38), BackgroundTransparency = 1 })
+
+-- toast
+local function Notify(text)
+    local t = new("TextLabel", { Parent = gui, AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, 40), Size = UDim2.fromOffset(240, 30), BackgroundColor3 = C.card, Text = text, Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = C.text })
+    corner(t, 8); new("UIStroke", { Parent = t, Color = C.accent, Thickness = 1 })
+    tween(t, 0.25, { Position = UDim2.new(0.5, 0, 1, -20) })
+    task.delay(1.8, function() tween(t, 0.25, { Position = UDim2.new(0.5, 0, 1, 40) }); task.wait(0.3); t:Destroy() end)
 end
+Hub.Notify = Notify
 
-local function statusText()
-        local function m(v) return v and "OK" or "X" end
-        return string.format("Knit:%s Sword:%s Meta:%s Store:%s Blocks:%s Placer:%s Reach:%s | SwordHit:%s SetInvItem:%s",
-                m(BW.Knit), m(BW.Sword), m(BW.ItemMeta or BW.ItemMetaFn), m(BW.Store), m(BW.BlockController), m(BW.placer), m(BW.CombatConstant),
-                m(RS:FindFirstChild("SwordHit", true)), m(RS:FindFirstChild("SetInvItem", true)))
-end
-
-task.spawn(function()
-        pcall(loadModules)
-        notify("BedWars Lite", "Basic features ready. Loading game modules...", 3)
-        pcall(loadKnit)
-        notify("BedWars Lite", statusText(), 8)
-end)
-
---// Remotes (found by name, no throttle/hook)
-local remoteCache, missing = {}, {}
-local function findRemote(name)
-        local r = remoteCache[name]
-        if r and r.Parent then return r end
-        if missing[name] and missing[name] > tick() then return end
-        for _, v in RS:GetDescendants() do
-                if v.Name == name and (v:IsA("RemoteEvent") or v:IsA("RemoteFunction") or v:IsA("UnreliableRemoteEvent")) then
-                        remoteCache[name] = v
-                        return v
-                end
-        end
-        missing[name] = tick() + 5
-end
 local function fire(name, ...)
-        local r = findRemote(name)
-        if not r then return false end
-        local args = table.pack(...)
-        if r:IsA("RemoteFunction") then
-                task.spawn(function() pcall(r.InvokeServer, r, table.unpack(args, 1, args.n)) end)
-        else
-                pcall(r.FireServer, r, table.unpack(args, 1, args.n))
-        end
-        return true
+    local h = Hub.Hooks[name]
+    if h then task.spawn(h, ...) else Notify(name .. " (sem hook)") end
 end
 
---// Item helpers (replicated data only)
-local function meta(name)
-        if BW.ItemMeta then return BW.ItemMeta[name] end
-        if BW.ItemMetaFn then local ok, r = pcall(BW.ItemMetaFn, name) return ok and r or nil end
+---------------------------------------------------------------- COMPONENTES
+local UI = {}
+local function row(p, h)
+    local f = new("Frame", { Parent = p, Size = UDim2.new(1, -8, 0, h or 34), BackgroundColor3 = C.card })
+    corner(f, 8)
+    return f
 end
-local SWORD_RANK = {wood = 1, stone = 2, iron = 3, diamond = 4, emerald = 5}
-local function isSword(n)
-        local m = meta(n)
-        if m then return m.sword ~= nil end
-        return n:find("sword") ~= nil or n:find("_dao") ~= nil or n:find("scythe") ~= nil
+function UI.Section(p, text)
+    new("TextLabel", { Parent = p, Size = UDim2.new(1, -8, 0, 22), BackgroundTransparency = 1, Text = string.upper(text), Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = C.accent, TextXAlignment = Enum.TextXAlignment.Left })
 end
-local function swordScore(n)
-        local m = meta(n)
-        if m and m.sword then return m.sword.baseDamage or m.sword.damage or 1 end
-        for k, v in SWORD_RANK do if n:find(k) then return v * 10 end end
-        return 1
+function UI.Label(p, text)
+    local f = row(p, 30)
+    local l = new("TextLabel", { Parent = f, Size = UDim2.new(1, -20, 1, 0), Position = UDim2.fromOffset(10, 0), BackgroundTransparency = 1, Text = text, Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = C.text, TextXAlignment = Enum.TextXAlignment.Left, TextWrapped = true })
+    return l
 end
-local BLOCK_HINT = {"wool", "clay", "plank", "stone_brick", "obsidian", "ceramic", "glass", "blast", "bedrock"}
-local function isBlock(n)
-        local m = meta(n)
-        if m then return m.block ~= nil end
-        for _, k in BLOCK_HINT do if n:find(k) then return true end end
-        return false
+function UI.Button(p, text, cb)
+    local f = row(p)
+    local b = new("TextButton", { Parent = f, Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, Text = text, Font = Enum.Font.GothamMedium, TextSize = 13, TextColor3 = C.text })
+    b.Activated:Connect(function() tween(f, 0.1, { BackgroundColor3 = C.hover }); task.delay(0.12, function() tween(f, 0.15, { BackgroundColor3 = C.card }) end); if cb then cb() else fire(text) end end)
 end
-
-local function invItems()
-        local out = {}
-        local c = lplr.Character
-        local f = c and c:FindFirstChild("InventoryFolder")
-        f = f and f.Value
-        if typeof(f) == "Instance" then
-                for _, v in f:GetChildren() do
-                        if not v:GetAttribute("CustomSpawned") then
-                                out[#out + 1] = {tool = v, itemType = v.Name, amount = v:GetAttribute("Amount") or 1}
-                        end
-                end
-        end
-        return out
+function UI.Toggle(p, text, def, cb)
+    local f = row(p)
+    new("TextLabel", { Parent = f, Size = UDim2.new(1, -60, 1, 0), Position = UDim2.fromOffset(10, 0), BackgroundTransparency = 1, Text = text, Font = Enum.Font.GothamMedium, TextSize = 13, TextColor3 = C.text, TextXAlignment = Enum.TextXAlignment.Left })
+    local pill = new("TextButton", { Parent = f, Size = UDim2.fromOffset(38, 20), Position = UDim2.new(1, -48, 0.5, -10), Text = "", BackgroundColor3 = Color3.fromRGB(45, 50, 70), AutoButtonColor = false })
+    corner(pill, 10)
+    local knob = new("Frame", { Parent = pill, Size = UDim2.fromOffset(14, 14), Position = UDim2.fromOffset(3, 3), BackgroundColor3 = Color3.new(1, 1, 1) })
+    corner(knob, 7)
+    local state = def and true or false
+    local function render() tween(pill, 0.15, { BackgroundColor3 = state and C.accent or Color3.fromRGB(45, 50, 70) }); tween(knob, 0.15, { Position = state and UDim2.fromOffset(21, 3) or UDim2.fromOffset(3, 3) }) end
+    render()
+    pill.Activated:Connect(function() state = not state; Hub.Flags[text] = state; render(); if cb then cb(state) else fire(text, state) end end)
+    Hub.Flags[text] = state
 end
-local function handTool()
-        local c = lplr.Character
-        local h = c and c:FindFirstChild("HandInvItem")
-        local v = h and h.Value
-        if typeof(v) == "Instance" then return v end
+function UI.Slider(p, text, min, max, def, cb)
+    local f = row(p, 44)
+    local lbl = new("TextLabel", { Parent = f, Size = UDim2.new(1, -20, 0, 20), Position = UDim2.fromOffset(10, 3), BackgroundTransparency = 1, Text = text .. ": " .. def, Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = C.text, TextXAlignment = Enum.TextXAlignment.Left })
+    local track = new("Frame", { Parent = f, Size = UDim2.new(1, -20, 0, 6), Position = UDim2.new(0, 10, 1, -14), BackgroundColor3 = Color3.fromRGB(40, 46, 68) })
+    corner(track, 3)
+    local fill = new("Frame", { Parent = track, Size = UDim2.new((def - min) / (max - min), 0, 1, 0), BackgroundColor3 = Color3.new(1, 1, 1) })
+    corner(fill, 3); shimmer(fill)
+    local dragging = false
+    local function set(x)
+        local a = math.clamp((x - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
+        local v = math.floor(min + (max - min) * a + 0.5)
+        fill.Size = UDim2.new(a, 0, 1, 0); lbl.Text = text .. ": " .. v
+        Hub.Flags[text] = v
+        if cb then cb(v) elseif Hub.Hooks[text] then task.spawn(Hub.Hooks[text], v) end
+    end
+    track.InputBegan:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = true; set(i.Position.X) end end)
+    table.insert(Hub.Conns, UIS.InputChanged:Connect(function(i) if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then set(i.Position.X) end end))
+    table.insert(Hub.Conns, UIS.InputEnded:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = false end end))
 end
-local function bestSword()
-        local best, score = nil, -1
-        for _, it in invItems() do
-                if isSword(it.itemType) then
-                        local s = swordScore(it.itemType)
-                        if s > score then best, score = it, s end
-                end
-        end
-        return best
-end
-local function bestBlock()
-        local best
-        for _, it in invItems() do
-                if isBlock(it.itemType) and (not best or (it.itemType:find("wool") and not best.itemType:find("wool")) or (it.amount > best.amount and (it.itemType:find("wool") ~= nil) == (best.itemType:find("wool") ~= nil))) then
-                        best = it
-                end
-        end
-        return best
-end
-
-local lastEquip = 0
-local function equip(item)
-        if not item or tick() - lastEquip < 0.25 then return end
-        lastEquip = tick()
-        local slot
-        if BW.Store then
-                pcall(function()
-                        local inv = BW.Store:getState().Inventory.observedInventory
-                        for i, s in inv.hotbar do
-                                if s.item and s.item.itemType == item.itemType then slot = i - 1 break end
-                        end
-                end)
-        end
-        if slot then
-                local ok = pcall(function() BW.Store:dispatch({type = "InventorySelectHotbarSlot", slot = slot}) end)
-                if ok then return end
-        end
-        fire("SetInvItem", {hand = item.tool})
+function UI.Dropdown(p, text, opts, cb)
+    local holder = new("Frame", { Parent = p, Size = UDim2.new(1, -8, 0, 36), BackgroundColor3 = C.card, ClipsDescendants = true })
+    corner(holder, 8)
+    local head = new("TextButton", { Parent = holder, Size = UDim2.new(1, 0, 0, 36), BackgroundTransparency = 1, Text = text .. "  v", Font = Enum.Font.GothamMedium, TextSize = 13, TextColor3 = C.text })
+    local list = new("Frame", { Parent = holder, Position = UDim2.fromOffset(0, 38), Size = UDim2.new(1, 0, 0, #opts * 28), BackgroundTransparency = 1 })
+    new("UIListLayout", { Parent = list, Padding = UDim.new(0, 0) })
+    local open = false
+    local function setOpen(v) open = v; tween(holder, 0.2, { Size = UDim2.new(1, -8, 0, v and (40 + #opts * 28) or 36) }) end
+    head.Activated:Connect(function() setOpen(not open) end)
+    for _, o in ipairs(opts) do
+        local b = new("TextButton", { Parent = list, Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = C.hover, BackgroundTransparency = 1, Text = o, Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = C.dim })
+        b.MouseEnter:Connect(function() b.BackgroundTransparency = 0.4 end)
+        b.MouseLeave:Connect(function() b.BackgroundTransparency = 1 end)
+        b.Activated:Connect(function() head.Text = text .. ": " .. o; setOpen(false); cb(o) end)
+    end
 end
 
---// Entities
-local function enemies()
-        local list, myTeam = {}, lplr:GetAttribute("Team")
-        for _, p in Players:GetPlayers() do
-                if p ~= lplr then
-                        local c = p.Character
-                        local root = c and c:FindFirstChild("HumanoidRootPart")
-                        local hum = c and c:FindFirstChildOfClass("Humanoid")
-                        if root and hum and (c:GetAttribute("Health") or hum.Health) > 0 then
-                                list[#list + 1] = {Player = p, Character = c, Root = root, Humanoid = hum, Health = c:GetAttribute("Health") or hum.Health, Enemy = p:GetAttribute("Team") ~= myTeam}
-                        end
-                end
-        end
-        return list
-end
-local function myParts()
-        local c = lplr.Character
-        local root = c and c:FindFirstChild("HumanoidRootPart")
-        local hum = c and c:FindFirstChildOfClass("Humanoid")
-        if root and hum and hum.Health > 0 then return c, root, hum end
+-- constroi uma lista de specs dentro de um container
+local function build(p, spec)
+    for _, s in ipairs(spec) do
+        local t = s[1]
+        if t == "section" then UI.Section(p, s[2])
+        elseif t == "label" then UI.Label(p, s[2])
+        elseif t == "toggle" then UI.Toggle(p, s[2], s[3])
+        elseif t == "slider" then UI.Slider(p, s[2], s[3], s[4], s[5])
+        elseif t == "button" then UI.Button(p, s[2])
+        elseif t == "dropdown" then UI.Dropdown(p, s[2], s[3], function(o) Hub.Flags[s[2]] = o; fire(s[2], o) end) end
+    end
 end
 
---// Attack core (shared by Killaura and AutoClicker)
-local warnedHit = false
-local lastEffect = 0
-local function sendHit(tool, e, selfpos)
-        local delta = e.Root.Position - selfpos
-        if delta.Magnitude < 0.01 then return end
-        local dir = delta.Unit
-        local pos = selfpos + dir * math.max(delta.Magnitude - 14.399, 0)
-        if BW.Sword then pcall(function() BW.Sword.lastAttack = WS:GetServerTimeNow() end) end
-        local sent = fire("SwordHit", {
-                weapon = tool,
-                entityInstance = e.Character,
-                chargedAttack = {chargeRatio = 0},
-                validate = {
-                        raycast = {cameraPosition = {value = pos}, cursorDirection = {value = dir}},
-                        targetPosition = {value = e.Root.Position},
-                        selfPosition = {value = pos}
-                }
-        })
-        if not sent and not warnedHit then
-                warnedHit = true
-                notify("Attack", "SwordHit remote not found in this server.", 5)
-        end
+---------------------------------------------------------------- DADOS: ABAS
+local Spec = {
+    Benefits = {
+        { "section", "Por que Nova Hub" },
+        { "label", "+ UI leve e fluida, feita para mobile" }, { "label", "+ Janela arrastavel com shimmer animado" },
+        { "label", "+ 22 abas organizadas por categoria" }, { "label", "+ Painel dedicado por jogo (aba Games)" },
+        { "label", "+ Sistema de Hooks: conecte sua logica facil" }, { "label", "+ Temas de cor trocaveis em tempo real" },
+        { "label", "+ Notificacoes e configuracoes salvas na sessao" },
+    },
+    Player = {
+        { "section", "Personagem" }, { "slider", "WalkSpeed", 16, 100, 16 }, { "slider", "JumpPower", 50, 150, 50 },
+        { "toggle", "Pulo infinito", false }, { "toggle", "Anti-AFK", true }, { "button", "Resetar personagem" },
+    },
+    Movement = {
+        { "section", "Movimento" }, { "toggle", "Voar", false }, { "slider", "Velocidade de voo", 10, 150, 50 },
+        { "toggle", "Noclip", false }, { "toggle", "Auto-correr", false },
+    },
+    Visuals = {
+        { "section", "Visuais" }, { "toggle", "Destacar jogadores", false }, { "toggle", "Nomes na tela", false },
+        { "toggle", "Mostrar distancia", false }, { "slider", "Campo de visao (FOV)", 50, 120, 70 }, { "toggle", "Sem neblina", false },
+    },
+    Combat = {
+        { "section", "Combate" }, { "toggle", "Auto-clique", false }, { "slider", "Alcance", 5, 50, 10 }, { "toggle", "Mira assistida", false },
+    },
+    World = {
+        { "section", "Mundo" }, { "toggle", "Sempre dia", false }, { "slider", "Brilho", 0, 5, 1 }, { "toggle", "Sem sombras", false }, { "button", "Limpar efeitos" },
+    },
+    Camera = {
+        { "section", "Camera" }, { "slider", "Distancia da camera", 5, 100, 12 }, { "toggle", "Zoom livre", false }, { "toggle", "Camera cinematica", false },
+    },
+    Teleport = {
+        { "section", "Teleporte" }, { "button", "Ir para spawn" }, { "button", "Ir para jogador aleatorio" }, { "button", "Salvar posicao" }, { "button", "Voltar posicao salva" },
+    },
+    Server = {
+        { "section", "Servidor" }, { "button", "Rejoin" }, { "button", "Trocar de servidor" }, { "button", "Copiar Job ID" }, { "toggle", "Reentrar ao ser kickado", false },
+    },
+    Utilities = {
+        { "section", "Utilidades" }, { "button", "Copiar Place ID" }, { "button", "Copiar nome do jogo" }, { "toggle", "Esconder nome", false }, { "button", "Limpar chat local" },
+    },
+    Scripts = {
+        { "section", "Biblioteca" }, { "label", "Adicione seus scripts via Hub.Hooks" }, { "button", "Infinite Yield (placeholder)" }, { "button", "Dex Explorer (placeholder)" },
+    },
+    Audio = {
+        { "section", "Audio" }, { "slider", "Volume geral", 0, 100, 50 }, { "toggle", "Mutar sons do jogo", false }, { "toggle", "Sons da UI", true },
+    },
+    Chat = {
+        { "section", "Chat" }, { "toggle", "Spam protegido (off)", false }, { "toggle", "Mostrar chat sempre", false }, { "button", "Enviar mensagem de teste" },
+    },
+    Performance = {
+        { "section", "Performance" }, { "toggle", "Modo FPS (graficos baixos)", false }, { "toggle", "Remover texturas", false }, { "slider", "Limite de FPS", 30, 240, 60 }, { "button", "Limpar memoria" },
+    },
+    Keybinds = {
+        { "section", "Atalhos" }, { "label", "RightShift: abrir/fechar menu" }, { "label", "Botao N (mobile): abrir/fechar menu" }, { "toggle", "Atalhos ativados", true },
+    },
+    Config = {
+        { "section", "Configuracao" }, { "button", "Salvar config" }, { "button", "Carregar config" }, { "button", "Resetar tudo" }, { "toggle", "Autoload", false },
+    },
+    Changelog = {
+        { "section", "Novidades" }, { "label", "v1.0 - Lancamento: UI, 22 abas, painel de jogos" }, { "label", "v1.1 - Planejado: mais jogos e temas" },
+    },
+    Credits = {
+        { "section", "Creditos" }, { "label", "UI: Nova Hub" }, { "label", "Feito para Arceus X" }, { "label", "Use por sua conta e risco" },
+    },
+}
+
+---------------------------------------------------------------- DADOS: JOGOS
+local Games = {
+    ["Bedwars"] = { { "section", "Bedwars" }, { "toggle", "Mostrar camas inimigas", false }, { "toggle", "Rastrear recursos", false }, { "slider", "Alcance de espada", 10, 30, 14 }, { "toggle", "Auto-bloco", false } },
+    ["Rivals"] = { { "section", "Rivals" }, { "toggle", "Destacar oponentes", false }, { "slider", "FOV da mira", 30, 300, 100 }, { "toggle", "Mostrar vida", false }, { "dropdown", "Modo", { "1v1", "2v2", "Ranked" } } },
+    ["Touchline"] = { { "section", "Touchline" }, { "toggle", "Indicador de bola", false }, { "slider", "Velocidade de corrida", 16, 40, 20 }, { "toggle", "Mostrar posicoes", false }, { "toggle", "Auto-posicionar", false } },
+    ["Blox Fruits"] = { { "section", "Blox Fruits" }, { "toggle", "Auto-farm de nivel", false }, { "toggle", "Destacar frutas", false }, { "dropdown", "Mar", { "Mar 1", "Mar 2", "Mar 3" } }, { "toggle", "Auto-baus", false } },
+    ["Murder Mystery 2"] = { { "section", "Murder Mystery 2" }, { "toggle", "Destacar papeis", false }, { "toggle", "Coletar moedas", false }, { "toggle", "Alerta de arma", false } },
+    ["Arsenal"] = { { "section", "Arsenal" }, { "toggle", "Destacar inimigos", false }, { "slider", "FOV da mira", 30, 300, 120 }, { "toggle", "Recarga rapida", false } },
+    ["Da Hood"] = { { "section", "Da Hood" }, { "toggle", "Mostrar jogadores", false }, { "toggle", "Auto-stomp", false }, { "slider", "Velocidade", 16, 60, 20 } },
+    ["Doors"] = { { "section", "Doors" }, { "toggle", "Destacar itens", false }, { "toggle", "Aviso de entidades", false }, { "toggle", "Brilho maximo", false } },
+    ["Blade Ball"] = { { "section", "Blade Ball" }, { "toggle", "Indicador da bola", false }, { "slider", "Distancia de reacao", 5, 60, 20 }, { "toggle", "Auto-defesa", false } },
+    ["Brookhaven"] = { { "section", "Brookhaven" }, { "toggle", "Sem limite de casas", false }, { "toggle", "Mostrar jogadores", false }, { "slider", "Velocidade", 16, 80, 20 } },
+}
+local GameNames = { "Bedwars", "Rivals", "Touchline", "Blox Fruits", "Murder Mystery 2", "Arsenal", "Da Hood", "Doors", "Blade Ball", "Brookhaven" }
+
+---------------------------------------------------------------- PAGINAS
+local pages, buttons, current = {}, {}, nil
+local function newPage(name)
+    local pg = new("ScrollingFrame", { Name = name, Parent = content, Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Visible = false })
+    new("UIListLayout", { Parent = pg, Padding = UDim.new(0, 6) })
+    pad(pg, 8)
+    pages[name] = pg
+    return pg
+end
+local function select(name)
+    if current then pages[current].Visible = false; tween(buttons[current], 0.15, { BackgroundTransparency = 1, TextColor3 = C.dim }) end
+    current = name
+    pages[name].Visible = true
+    tween(buttons[name], 0.15, { BackgroundTransparency = 0, TextColor3 = Color3.new(1, 1, 1) })
+end
+local function addTab(name, builder)
+    local b = new("TextButton", { Parent = side, Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = Color3.fromRGB(35, 70, 170), BackgroundTransparency = 1, Text = "  " .. name, Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = C.dim, TextXAlignment = Enum.TextXAlignment.Left, AutoButtonColor = false })
+    corner(b, 7)
+    buttons[name] = b
+    builder(newPage(name))
+    b.Activated:Connect(function() select(name) end)
 end
 
-local function attackNearby(range, maxTargets, sortMode)
-        local _, root = myParts()
-        local tool = handTool()
-        if not root or not tool or not isSword(tool.Name) then return 0 end
-        local selfpos, targets = root.Position, {}
-        for _, e in enemies() do
-                local d = (e.Root.Position - selfpos).Magnitude
-                if e.Enemy and d <= range then e.dist = d targets[#targets + 1] = e end
-        end
-        if sortMode == "Health" then
-                table.sort(targets, function(a, b) return a.Health < b.Health end)
-        else
-                table.sort(targets, function(a, b) return a.dist < b.dist end)
-        end
-        local n = math.min(#targets, maxTargets)
-        for i = 1, n do sendHit(tool, targets[i], selfpos) end
-        if n > 0 and BW.Sword and tick() - lastEffect > 0.25 then
-                lastEffect = tick()
-                local m = meta(tool.Name)
-                if m then pcall(function() BW.Sword:playSwordEffect(m, false) end) end
-        end
-        return n
-end
-
-local function ensureSword()
-        local tool = handTool()
-        if tool and isSword(tool.Name) then return true end
-        equip(bestSword())
-        return false
-end
-
---// Global attack-held tracking (PC mouse + mobile attack button)
-local attackHeld = false
-rootMaid:Add(UIS.InputBegan:Connect(function(i, gp)
-        if not gp and i.UserInputType == Enum.UserInputType.MouseButton1 then attackHeld = true end
-end))
-rootMaid:Add(UIS.InputEnded:Connect(function(i)
-        if i.UserInputType == Enum.UserInputType.MouseButton1 then attackHeld = false end
-end))
-task.spawn(function()
-        local btn = try(function() return lplr:WaitForChild("PlayerGui"):WaitForChild("MobileUI", 15):WaitForChild("2", 5) end)
-        if btn then
-                rootMaid:Add(btn.MouseButton1Down:Connect(function() attackHeld = true end))
-                rootMaid:Add(btn.MouseButton1Up:Connect(function() attackHeld = false end))
-        end
+-- Home
+addTab("Home", function(p)
+    UI.Section(p, "Bem-vindo")
+    UI.Label(p, "Ola, " .. LP.DisplayName .. "!")
+    local g = UI.Label(p, "Jogo: carregando...")
+    task.spawn(function() local ok2, info = pcall(function() return game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId) end); g.Text = "Jogo: " .. ((ok2 and info.Name) or "Desconhecido") end)
+    UI.Label(p, "Place ID: " .. game.PlaceId)
+    UI.Label(p, "Jogadores: " .. #Players:GetPlayers() .. "/" .. Players.MaxPlayers)
 end)
+addTab("Benefits", function(p) build(p, Spec.Benefits) end)
+for _, n in ipairs({ "Player", "Movement", "Visuals", "Combat", "World", "Camera", "Teleport" }) do addTab(n, function(p) build(p, Spec[n]) end) end
 
---// Feature framework
-local features = {}
-local function feature(name, start, stop)
-        local f = {name = name, on = false}
-        function f.set(v)
-                if f.on == v then return end
-                if v then
-                        f.on, f.maid = true, newMaid()
-                        local ok, err = pcall(start, f)
-                        if not ok then
-                                f.on = false
-                                f.maid:Clean()
-                                warn("[BWLite] " .. name .. ": " .. tostring(err))
-                                notify(name, "Failed to enable: " .. tostring(err), 5)
-                        end
-                else
-                        f.on = false
-                        if f.maid then f.maid:Clean() end
-                        if stop then pcall(stop, f) end
-                end
-        end
-        table.insert(features, f)
-        return f
-end
-local function restart(f) if f.on then f.set(false) f.set(true) end end
-
---// COMBAT
-local Aura = feature("Killaura", function(f)
-        f.maid:Add(task.spawn(function()
-                while f.on do
-                        task.wait(1 / 20)
-                        pcall(function()
-                                if not myParts() then return end
-                                if cfg.KAHold and not attackHeld then return end
-                                if cfg.KAEquip and not ensureSword() then return end
-                                attackNearby(cfg.KARange, cfg.KATargets, cfg.KASort)
-                        end)
-                end
-        end))
+-- Games (dropdown + painel recarregavel)
+addTab("Games", function(p)
+    UI.Section(p, "Selecione o jogo")
+    local panel = new("Frame", { Parent = p, Size = UDim2.new(1, -8, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 10 })
+    new("UIListLayout", { Parent = panel, Padding = UDim.new(0, 6) })
+    UI.Dropdown(p, "Jogo", GameNames, function(name)
+        for _, c in ipairs(panel:GetChildren()) do if not c:IsA("UIListLayout") then c:Destroy() end end
+        UI.Label(panel, "Carregando painel de " .. name .. "...")
+        task.wait(0.45)
+        for _, c in ipairs(panel:GetChildren()) do if not c:IsA("UIListLayout") then c:Destroy() end end
+        build(panel, Games[name])
+        Notify("Painel: " .. name)
+    end)
+    UI.Label(p, "O painel abaixo muda conforme o jogo.")
 end)
+for _, n in ipairs({ "Server", "Utilities", "Scripts", "Audio", "Chat", "Performance" }) do addTab(n, function(p) build(p, Spec[n]) end) end
 
-local AutoClick = feature("AutoClicker", function(f)
-        f.maid:Add(task.spawn(function()
-                while f.on do
-                        task.wait(1 / math.max(cfg.CPS + math.random(-1, 1), 1))
-                        pcall(function()
-                                if not myParts() or UIS:GetFocusedTextBox() then return end
-                                if cfg.ACHold and not attackHeld then return end
-                                if cfg.ACEquip and not ensureSword() then return end
-                                local tool = handTool()
-                                if not tool or not isSword(tool.Name) then return end
-                                if cfg.ACForce or not (BW.Sword and BW.Sword.swingSwordAtMouse) then
-                                        attackNearby(cfg.ACRange, 1, "Distance")
-                                else
-                                        BW.Sword:swingSwordAtMouse()
-                                end
-                        end)
-                end
-        end))
+-- Stats ao vivo
+addTab("Stats", function(p)
+    UI.Section(p, "Ao vivo")
+    local fps, ping, mem = UI.Label(p, "FPS: -"), UI.Label(p, "Ping: -"), UI.Label(p, "Memoria: -")
+    local acc, frames = 0, 0
+    table.insert(Hub.Conns, RS.Heartbeat:Connect(function(dt)
+        acc += dt; frames += 1
+        if acc >= 0.5 then
+            fps.Text = "FPS: " .. math.floor(frames / acc)
+            pcall(function() ping.Text = "Ping: " .. math.floor(Stats.Network.ServerStatsItem["Data Ping"]:GetValue()) .. " ms" end)
+            mem.Text = "Memoria: " .. math.floor(Stats:GetTotalMemoryUsageMb()) .. " MB"
+            acc, frames = 0, 0
+        end
+    end))
 end)
-
-local Reach = feature("Reach", function()
-        if not BW.CombatConstant then error("CombatConstant module not found") end
-        BW.CombatConstant.RAYCAST_SWORD_CHARACTER_DISTANCE = cfg.ReachRange + 2
-end, function()
-        if BW.CombatConstant then BW.CombatConstant.RAYCAST_SWORD_CHARACTER_DISTANCE = 14.4 end
+addTab("Themes", function(p)
+    UI.Section(p, "Cor do shimmer")
+    for name in pairs(Themes) do UI.Button(p, "Tema " .. name, function() applyTheme(name); Notify("Tema " .. name) end) end
 end)
+for _, n in ipairs({ "Keybinds", "Config", "Changelog", "Credits" }) do addTab(n, function(p) build(p, Spec[n]) end) end
 
-local hbParts = {}
-local function hbClear()
-        for _, p in hbParts do pcall(game.Destroy, p) end
-        table.clear(hbParts)
-end
-local function hbSword(v)
-        if BW.Sword then pcall(debug.setconstant, BW.Sword.swingSwordInRegion, 6, v) end
-end
-local Hit = feature("HitBoxes", function(f)
-        if cfg.HitMode == "Sword" then
-                if not BW.Sword then error("SwordController unavailable, use Player mode") end
-                hbSword(cfg.HitSize / 3)
-                return
-        end
-        f.maid:Add(task.spawn(function()
-                while f.on do
-                        local seen = {}
-                        for _, e in enemies() do
-                                if e.Enemy then
-                                        seen[e.Player] = true
-                                        local size = Vector3.new(3, 6, 3) + Vector3.one * (cfg.HitSize / 5)
-                                        local part = hbParts[e.Player]
-                                        if not part or part.Parent ~= e.Character then
-                                                part = Instance.new("Part")
-                                                part.Name = "BWL_HB"
-                                                part.Transparency = 1
-                                                part.CanCollide = false
-                                                part.Massless = true
-                                                part.Size = size
-                                                part.CFrame = e.Root.CFrame
-                                                part.Parent = e.Character
-                                                local w = Instance.new("Weld")
-                                                w.Part0, w.Part1 = e.Root, part
-                                                w.Parent = part
-                                                hbParts[e.Player] = part
-                                        elseif part.Size ~= size then
-                                                part.Size = size
-                                        end
-                                end
-                        end
-                        for p, part in hbParts do
-                                if not seen[p] then pcall(game.Destroy, part) hbParts[p] = nil end
-                        end
-                        task.wait(0.5)
-                end
-        end))
-end, function()
-        hbSword(3.8)
-        hbClear()
-end)
+select("Home")
 
-local Vel = feature("Velocity", function(f)
-        local KU = try(function() return require(RS.TS.damage["knockback-util"]).KnockbackUtil end)
-        if not KU then error("KnockbackUtil module not found") end
-        local old = KU.applyKnockback
-        KU.applyKnockback = function(root, mass, dir, knockback, ...)
-                if cfg.VelH == 0 and cfg.VelV == 0 then return end
-                knockback = knockback or {}
-                knockback.horizontal = (knockback.horizontal or 1) * (cfg.VelH / 100)
-                knockback.vertical = (knockback.vertical or 1) * (cfg.VelV / 100)
-                return old(root, mass, dir, knockback, ...)
-        end
-        f.maid:Add(function() KU.applyKnockback = old end)
-end)
+---------------------------------------------------------------- ABRIR / FECHAR
+local floatBtn = new("TextButton", { Parent = gui, Size = UDim2.fromOffset(40, 40), Position = UDim2.fromOffset(12, 90), BackgroundColor3 = C.side, Text = "N", Font = Enum.Font.GothamBlack, TextSize = 18, TextColor3 = Color3.new(1, 1, 1), Visible = false })
+corner(floatBtn, 20); new("UIStroke", { Parent = floatBtn, Color = C.accent, Thickness = 1.5 }); shimmer(floatBtn)
+drag(floatBtn, floatBtn)
+local function toggleMenu() main.Visible = not main.Visible; floatBtn.Visible = not main.Visible end
+minB.Activated:Connect(toggleMenu)
+floatBtn.Activated:Connect(toggleMenu)
+closeB.Activated:Connect(function() Hub.Destroy() end)
+table.insert(Hub.Conns, UIS.InputBegan:Connect(function(i, gp) if not gp and i.KeyCode == Enum.KeyCode.RightShift then toggleMenu() end end))
 
---// MOVEMENT
-local function baseSpeed()
-        local sc = BW.Sprint
-        if sc then
-                local ok, r = pcall(function()
-                        local multi, increase, modifiers = 0, true, sc:getMovementStatusModifier():getModifiers()
-                        for v in modifiers do
-                                local val = v.constantSpeedMultiplier or 0
-                                if val > math.max(multi, 1) then increase = false multi = val - (0.06 * math.round(val)) end
-                        end
-                        for v in modifiers do multi += math.max((v.moveSpeedMultiplier or 0) - 1, 0) end
-                        if multi > 0 and increase then multi += 0.16 + (0.02 * math.round(multi)) end
-                        return 20 * (multi + 1)
-                end)
-                if ok and r then return r end
-        end
-        return 20
-end
-
-local Speed = feature("Speed", function(f)
-        f.maid:Add(Run.PreSimulation:Connect(function(dt)
-                local _, root, hum = myParts()
-                if not root then return end
-                if hum:GetState() == Enum.HumanoidStateType.Climbing then return end
-                local move = hum.MoveDirection
-                if move.Magnitude < 0.1 then return end
-                local base = baseSpeed()
-                root.CFrame += move * math.max(cfg.Speed - base, 0) * dt
-                root.AssemblyLinearVelocity = move * base + Vector3.new(0, root.AssemblyLinearVelocity.Y, 0)
-        end))
-end)
-
--- Infinite Jump / Double Jump share one JumpRequest connection
-local jumpFlags, jumpConn, airJumps = {inf = false, dbl = false}, nil, 0
-local function onJump()
-        local _, root, hum = myParts()
-        if not root then return end
-        if hum.FloorMaterial ~= Enum.Material.Air then airJumps = 0 return end
-        if jumpFlags.inf or (jumpFlags.dbl and airJumps < cfg.ExtraJumps) then
-                airJumps += 1
-                local v = root.AssemblyLinearVelocity
-                root.AssemblyLinearVelocity = Vector3.new(v.X, cfg.JumpPower, v.Z)
-                hum:ChangeState(Enum.HumanoidStateType.Jumping)
-        end
-end
-local function jumpRefresh()
-        local any = jumpFlags.inf or jumpFlags.dbl
-        if any and not jumpConn then
-                jumpConn = UIS.JumpRequest:Connect(function() pcall(onJump) end)
-        elseif not any and jumpConn then
-                jumpConn:Disconnect()
-                jumpConn = nil
-        end
-end
-rootMaid:Add(function() if jumpConn then jumpConn:Disconnect() jumpConn = nil end end)
-
-local NoFall = feature("NoFall", function(f)
-        local tracked = 0
-        f.maid:Add(Run.PreSimulation:Connect(function()
-                local _, root, hum = myParts()
-                if not root then return end
-                tracked = hum.FloorMaterial ~= Enum.Material.Air and 0 or math.min(tracked, root.AssemblyLinearVelocity.Y)
-                if tracked < -85 then hum:ChangeState(Enum.HumanoidStateType.Landed) tracked = 0 end
-        end))
-end)
-
-local AutoSprint = feature("AutoSprint", function(f)
-        local sc = BW.Sprint
-        if not sc then error("SprintController unavailable") end
-        local old = sc.stopSprinting
-        sc.stopSprinting = function(...)
-                local r = old(...)
-                sc:startSprinting()
-                return r
-        end
-        f.maid:Add(function() sc.stopSprinting = old pcall(function() sc:stopSprinting() end) end)
-        pcall(function() sc:stopSprinting() end)
-end)
-
---// ESP (Box / Line / Skeleton / Hologram / Info)
-local ESP = {Box = false, Line = false, Skel = false, Holo = false, Info = false, Allies = false, Max = 600, Color = Color3.fromRGB(255, 70, 70)}
-local drawOK = pcall(function() Drawing.new("Line"):Remove() end)
-
-local holoFolder = Instance.new("Folder")
-holoFolder.Name = "BWL_Holo"
-holoFolder.Parent = (gethui and gethui()) or CoreGui
-rootMaid:Add(holoFolder)
-
-local R15 = {{"Head","UpperTorso"},{"UpperTorso","LowerTorso"},{"UpperTorso","LeftUpperArm"},{"LeftUpperArm","LeftLowerArm"},{"LeftLowerArm","LeftHand"},{"UpperTorso","RightUpperArm"},{"RightUpperArm","RightLowerArm"},{"RightLowerArm","RightHand"},{"LowerTorso","LeftUpperLeg"},{"LeftUpperLeg","LeftLowerLeg"},{"LeftLowerLeg","LeftFoot"},{"LowerTorso","RightUpperLeg"},{"RightUpperLeg","RightLowerLeg"},{"RightLowerLeg","RightFoot"}}
-local R6 = {{"Head","Torso"},{"Torso","Left Arm"},{"Torso","Right Arm"},{"Torso","Left Leg"},{"Torso","Right Leg"}}
-
-local cache = {}
-local function draw(kind, props)
-        local ok, d = pcall(Drawing.new, kind)
-        if not ok then return end
-        for k, v in props do d[k] = v end
-        return d
-end
-local function hideDraw(c)
-        if c.box then c.box.Visible = false end
-        if c.hp then c.hp.Visible = false end
-        if c.tracer then c.tracer.Visible = false end
-        if c.text then c.text.Visible = false end
-        if c.bones then for _, l in c.bones do l.Visible = false end end
-end
-local function hideAll(c)
-        hideDraw(c)
-        if c.holo then c.holo.Enabled = false end
-end
-local function destroyCache(c)
-        for k, v in c do
-                if k == "bones" then
-                        for _, l in v do pcall(l.Remove, l) end
-                elseif typeof(v) == "Instance" then
-                        pcall(game.Destroy, v)
-                else
-                        pcall(v.Remove, v)
-                end
-        end
-end
-local function espClear()
-        for p, c in cache do destroyCache(c) cache[p] = nil end
-end
-
-local function espStep()
-        local cam = WS.CurrentCamera
-        if not cam then return end
-        local camPos, vp = cam.CFrame.Position, cam.ViewportSize
-        local myTeam = lplr:GetAttribute("Team")
-        local pulse = 0.55 + 0.15 * math.sin(tick() * 3)
-
-        for _, p in Players:GetPlayers() do
-                if p == lplr then continue end
-                local c = cache[p]
-                if not c then c = {} cache[p] = c end
-                local char = p.Character
-                local root = char and char:FindFirstChild("HumanoidRootPart")
-                local hum = char and char:FindFirstChildOfClass("Humanoid")
-                local hp = char and (char:GetAttribute("Health") or (hum and hum.Health)) or 0
-                local show = root and hum and hp > 0 and (ESP.Allies or p:GetAttribute("Team") ~= myTeam)
-                if not show or (camPos - root.Position).Magnitude > ESP.Max then
-                        hideAll(c)
-                        continue
-                end
-                local dist = (camPos - root.Position).Magnitude
-                local col = ESP.Color
-
-                if ESP.Holo then
-                        if not c.holo then
-                                local h = Instance.new("Highlight")
-                                h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-                                h.OutlineColor = Color3.new(1, 1, 1)
-                                h.Parent = holoFolder
-                                c.holo = h
-                        end
-                        if c.holo.Adornee ~= char then c.holo.Adornee = char end
-                        c.holo.FillColor = col
-                        c.holo.FillTransparency = pulse
-                        c.holo.OutlineTransparency = 0.2
-                        c.holo.Enabled = true
-                elseif c.holo then
-                        c.holo:Destroy()
-                        c.holo = nil
-                end
-
-                if not drawOK then continue end
-                local v, on = cam:WorldToViewportPoint(root.Position)
-                if not on or v.Z <= 0 then hideDraw(c) continue end
-
-                local top = cam:WorldToViewportPoint(root.Position + Vector3.new(0, 2.8, 0))
-                local bot = cam:WorldToViewportPoint(root.Position - Vector3.new(0, 3.2, 0))
-                local h = math.abs(bot.Y - top.Y)
-                local w = h * 0.6
-                local left = v.X - w / 2
-
-                if ESP.Box then
-                        c.box = c.box or draw("Square", {Thickness = 1.5, Filled = false})
-                        c.hp = c.hp or draw("Line", {Thickness = 2})
-                        if c.box then
-                                c.box.Color, c.box.Position, c.box.Size, c.box.Visible = col, Vector2.new(left, top.Y), Vector2.new(w, h), true
-                        end
-                        if c.hp then
-                                local maxhp = char:GetAttribute("MaxHealth") or hum.MaxHealth
-                                local ratio = math.clamp(hp / math.max(maxhp, 1), 0, 1)
-                                c.hp.Color = Color3.fromHSV(ratio / 3, 0.9, 1)
-                                c.hp.From = Vector2.new(left - 4, bot.Y)
-                                c.hp.To = Vector2.new(left - 4, bot.Y - h * ratio)
-                                c.hp.Visible = true
-                        end
-                else
-                        if c.box then c.box.Visible = false end
-                        if c.hp then c.hp.Visible = false end
-                end
-
-                if ESP.Line then
-                        c.tracer = c.tracer or draw("Line", {Thickness = 1})
-                        if c.tracer then
-                                c.tracer.Color, c.tracer.From, c.tracer.To, c.tracer.Visible = col, Vector2.new(vp.X / 2, vp.Y), Vector2.new(v.X, v.Y), true
-                        end
-                elseif c.tracer then c.tracer.Visible = false end
-
-                if ESP.Info then
-                        c.text = c.text or draw("Text", {Size = 13, Center = true, Outline = true, Font = 2})
-                        if c.text then
-                                c.text.Text = string.format("%s [%d HP] [%dm]", p.DisplayName, hp, dist)
-                                c.text.Color, c.text.Position, c.text.Visible = Color3.new(1, 1, 1), Vector2.new(v.X, top.Y - 16), true
-                        end
-                elseif c.text then c.text.Visible = false end
-
-                if ESP.Skel then
-                        c.bones = c.bones or {}
-                        local set = char:FindFirstChild("UpperTorso") and R15 or R6
-                        for i, pair in set do
-                                local a, b = char:FindFirstChild(pair[1]), char:FindFirstChild(pair[2])
-                                local line = c.bones[i]
-                                if not line then line = draw("Line", {Thickness = 1}) c.bones[i] = line end
-                                if line then
-                                        if a and b then
-                                                local va, vb = cam:WorldToViewportPoint(a.Position), cam:WorldToViewportPoint(b.Position)
-                                                line.From, line.To, line.Color = Vector2.new(va.X, va.Y), Vector2.new(vb.X, vb.Y), col
-                                                line.Visible = va.Z > 0 and vb.Z > 0
-                                        else
-                                                line.Visible = false
-                                        end
-                                end
-                        end
-                elseif c.bones then
-                        for _, l in c.bones do l.Visible = false end
-                end
-        end
-end
-
-local espConn
-local function espRefresh()
-        local any = ESP.Box or ESP.Line or ESP.Skel or ESP.Holo or ESP.Info
-        if any and not espConn then
-                espConn = Run.RenderStepped:Connect(function() pcall(espStep) end)
-        elseif not any and espConn then
-                espConn:Disconnect()
-                espConn = nil
-                espClear()
-        end
-end
-rootMaid:Add(Players.PlayerRemoving:Connect(function(p)
-        if cache[p] then destroyCache(cache[p]) cache[p] = nil end
-end))
-rootMaid:Add(function()
-        if espConn then espConn:Disconnect() espConn = nil end
-        espClear()
-end)
-local function espToggle(key, label, needsDraw)
-        return function(v)
-                if v and needsDraw and not drawOK then notify(label, "Drawing API not supported by this executor.", 4) end
-                ESP[key] = v
-                espRefresh()
-        end
-end
-
---// BEDWARS
-local bedFolder = Instance.new("Folder")
-bedFolder.Name = "BWL_Beds"
-bedFolder.Parent = (gethui and gethui()) or CoreGui
-rootMaid:Add(bedFolder)
-local bedRefs = {}
-local BedESP = feature("Bed ESP", function(f)
-        local function add(bed)
-                if bedRefs[bed] or not f.on then return end
-                local folder = Instance.new("Folder")
-                folder.Parent = bedFolder
-                bedRefs[bed] = folder
-                for _, part in bed:GetChildren() do
-                        if part:IsA("BasePart") and part.Name ~= "Blanket" then
-                                local box = Instance.new("BoxHandleAdornment")
-                                box.Size = part.Size + Vector3.new(.01, .01, .01)
-                                box.AlwaysOnTop = true
-                                box.ZIndex = 2
-                                box.Adornee = part
-                                box.Color3 = part.Color
-                                box.Parent = folder
-                        end
-                end
-        end
-        f.maid:Add(CS:GetInstanceAddedSignal("bed"):Connect(function(b) task.delay(0.2, add, b) end))
-        f.maid:Add(CS:GetInstanceRemovedSignal("bed"):Connect(function(b)
-                if bedRefs[b] then bedRefs[b]:Destroy() bedRefs[b] = nil end
-        end))
-        for _, b in CS:GetTagged("bed") do add(b) end
-end, function()
-        bedFolder:ClearAllChildren()
-        table.clear(bedRefs)
-end)
-
--- Bridge Assist
-local function getPlaced(pos)
-        local bc = BW.BlockController
-        local bp = bc:getBlockPosition(pos)
-        return bc:getStore():getBlockAt(bp), bp
-end
-local function roundPos(v)
-        return Vector3.new(math.round(v.X / 3) * 3, math.round(v.Y / 3) * 3, math.round(v.Z / 3) * 3)
-end
-local adjacent = {}
-for x = -3, 3, 3 do for y = -3, 3, 3 do for z = -3, 3, 3 do
-        if x ~= 0 or y ~= 0 or z ~= 0 then table.insert(adjacent, Vector3.new(x, y, z)) end
-end end end
-local function hasAdjacent(pos)
-        for _, off in adjacent do
-                if getPlaced(pos + off) then return true end
-        end
-        return false
-end
-
-local placedAt = {}
-local Bridge = feature("Bridge Assist", function(f)
-        if not (BW.placer and BW.BlockController) then
-                error("Block modules not loaded (" .. statusText() .. ")")
-        end
-        f.maid:Add(task.spawn(function()
-                while f.on do
-                        task.wait(0.03)
-                        pcall(function()
-                                local _, root, hum = myParts()
-                                if not root then return end
-                                local tool = handTool()
-                                local blockName = tool and isBlock(tool.Name) and tool.Name or nil
-                                if not blockName then
-                                        if cfg.BASwitch then equip(bestBlock()) end
-                                        return
-                                end
-                                local typing = UIS:GetFocusedTextBox() ~= nil
-                                local tower = cfg.BATower and not typing and UIS:IsKeyDown(Enum.KeyCode.Space)
-                                local move = hum.MoveDirection
-                                if move.Magnitude < 0.1 and not tower then return end
-                                if tower then
-                                        root.AssemblyLinearVelocity = Vector3.new(root.AssemblyLinearVelocity.X, 38, root.AssemblyLinearVelocity.Z)
-                                end
-                                local below = hum.HipHeight + root.Size.Y / 2 + 1.5 -- distance from root to the centre of the block under your feet
-                                for i = cfg.BAExpand, 1, -1 do
-                                        local pos = roundPos(root.Position - Vector3.new(0, below, 0) + move * (i * 3))
-                                        local existing, bp = getPlaced(pos)
-                                        if not existing then
-                                                local wp = bp * 3
-                                                if hasAdjacent(wp) and tick() - (placedAt[wp] or 0) > 0.15 then
-                                                        placedAt[wp] = tick()
-                                                        task.spawn(function()
-                                                                BW.placer.blockType = blockName
-                                                                pcall(BW.placer.placeBlock, BW.placer, bp)
-                                                        end)
-                                                end
-                                        end
-                                end
-                                if math.random() < 0.02 then table.clear(placedAt) end
-                        end)
-                end
-        end))
-end, function() table.clear(placedAt) end)
-
-local Pickup = feature("Pickup Range", function(f)
-        f.maid:Add(task.spawn(function()
-                while f.on do
-                        task.wait(0.15)
-                        pcall(function()
-                                local _, root = myParts()
-                                if not root then return end
-                                for _, v in CS:GetTagged("ItemDrop") do
-                                        if v:IsA("BasePart") and (root.Position - v.Position).Magnitude <= cfg.PickupRange
-                                                and tick() - (v:GetAttribute("ClientDropTime") or 0) >= 2 then
-                                                fire("PickupItemDrop", {itemDrop = v})
-                                        end
-                                end
-                        end)
-                end
-        end))
-end)
-
-local AntiAFK = feature("Anti-AFK", function(f)
-        local VU = svc("VirtualUser")
-        f.maid:Add(lplr.Idled:Connect(function()
-                VU:CaptureController()
-                VU:ClickButton2(Vector2.new())
-        end))
-end)
-
---// UI
-local Window = WindUI:CreateWindow({
-        Title = "BedWars Lite",
-        Author = "by YOUR_NAME_HERE",
-        Folder = "BedWarsLite",
-        Size = UDim2.fromOffset(520, 380),
-        Theme = "Dark",
-        Transparent = true,
-})
-pcall(function() Window:SetToggleKey(Enum.KeyCode.RightShift) end)
-
-local function T(tab, title, f) tab:Toggle({Title = title, Value = false, Default = false, Callback = function(v) f.set(v) end}) end
-local function C(tab, title, def, cb) tab:Toggle({Title = title, Value = def, Default = def, Callback = cb}) end
-local function S(tab, title, min, max, def, cb, step)
-        tab:Slider({Title = title, Step = step or 1, Value = {Min = min, Max = max, Default = def}, Callback = cb})
-end
-
-local Combat = Window:Tab({Title = "Combat", Icon = "swords"})
-T(Combat, "Killaura (Auto Kill)", Aura)
-S(Combat, "Aura Range", 1, 30, cfg.KARange, function(v) cfg.KARange = v end)
-S(Combat, "Aura Max Targets", 1, 5, cfg.KATargets, function(v) cfg.KATargets = v end)
-Combat:Dropdown({Title = "Aura Target Priority", Values = {"Distance", "Health"}, Value = "Distance", Callback = function(v) cfg.KASort = v end})
-C(Combat, "Aura: auto equip sword", cfg.KAEquip, function(v) cfg.KAEquip = v end)
-C(Combat, "Aura: only while holding attack", cfg.KAHold, function(v) cfg.KAHold = v end)
-T(Combat, "AutoClicker (auto hit)", AutoClick)
-S(Combat, "Clicker CPS", 1, 20, cfg.CPS, function(v) cfg.CPS = v end)
-S(Combat, "Clicker Range", 3, 18, cfg.ACRange, function(v) cfg.ACRange = v end)
-C(Combat, "Clicker: hold attack to click", cfg.ACHold, function(v) cfg.ACHold = v end)
-C(Combat, "Clicker: guaranteed hit (nearest enemy)", cfg.ACForce, function(v) cfg.ACForce = v end)
-C(Combat, "Clicker: auto equip sword", cfg.ACEquip, function(v) cfg.ACEquip = v end)
-T(Combat, "Reach", Reach)
-S(Combat, "Reach Range", 1, 18, cfg.ReachRange, function(v) cfg.ReachRange = v restart(Reach) end)
-T(Combat, "HitBoxes", Hit)
-Combat:Dropdown({Title = "HitBox Mode", Values = {"Player", "Sword"}, Value = "Player", Callback = function(v) cfg.HitMode = v restart(Hit) end})
-S(Combat, "HitBox Size", 1, 14.4, cfg.HitSize, function(v)
-        cfg.HitSize = v
-        if Hit.on and cfg.HitMode == "Sword" then hbSword(v / 3) end
-end, 0.1)
-T(Combat, "Velocity (anti-knockback)", Vel)
-S(Combat, "Velocity Horizontal %", 0, 100, cfg.VelH, function(v) cfg.VelH = v end)
-S(Combat, "Velocity Vertical %", 0, 100, cfg.VelV, function(v) cfg.VelV = v end)
-
-local Move = Window:Tab({Title = "Movement", Icon = "zap"})
-T(Move, "Speed", Speed)
-S(Move, "Speed Value", 1, 40, cfg.Speed, function(v) cfg.Speed = v end)
-Move:Toggle({Title = "Infinite Jump", Value = false, Default = false, Callback = function(v) jumpFlags.inf = v jumpRefresh() end})
-Move:Toggle({Title = "Double Jump", Value = false, Default = false, Callback = function(v) jumpFlags.dbl = v jumpRefresh() end})
-S(Move, "Extra Jumps (Double Jump)", 1, 5, cfg.ExtraJumps, function(v) cfg.ExtraJumps = v end)
-S(Move, "Air Jump Power", 20, 80, cfg.JumpPower, function(v) cfg.JumpPower = v end)
-T(Move, "NoFall", NoFall)
-T(Move, "Auto Sprint", AutoSprint)
-
-local Visuals = Window:Tab({Title = "ESP", Icon = "eye"})
-Visuals:Toggle({Title = "Box ESP (box + health bar)", Value = false, Default = false, Callback = espToggle("Box", "Box ESP", true)})
-Visuals:Toggle({Title = "Line ESP (tracers)", Value = false, Default = false, Callback = espToggle("Line", "Line ESP", true)})
-Visuals:Toggle({Title = "Skeleton ESP", Value = false, Default = false, Callback = espToggle("Skel", "Skeleton ESP", true)})
-Visuals:Toggle({Title = "Hologram ESP", Value = false, Default = false, Callback = espToggle("Holo", "Hologram ESP", false)})
-Visuals:Toggle({Title = "Info (name / HP / distance)", Value = false, Default = false, Callback = espToggle("Info", "Info", true)})
-Visuals:Toggle({Title = "Show teammates", Value = false, Default = false, Callback = function(v) ESP.Allies = v end})
-S(Visuals, "Max Distance", 50, 1000, ESP.Max, function(v) ESP.Max = v end, 10)
-Visuals:Colorpicker({Title = "ESP Color", Default = ESP.Color, Callback = function(c) ESP.Color = c end})
-
-local Game = Window:Tab({Title = "BedWars", Icon = "bed"})
-T(Game, "Bridge Assist", Bridge)
-S(Game, "Bridge Expand", 1, 3, cfg.BAExpand, function(v) cfg.BAExpand = v end)
-C(Game, "Bridge: Tower (hold Space)", cfg.BATower, function(v) cfg.BATower = v end)
-C(Game, "Bridge: auto-select block", cfg.BASwitch, function(v) cfg.BASwitch = v end)
-T(Game, "Bed ESP", BedESP)
-T(Game, "Pickup Range", Pickup)
-S(Game, "Pickup Distance", 1, 10, cfg.PickupRange, function(v) cfg.PickupRange = v end)
-T(Game, "Anti-AFK", AntiAFK)
-
-local Settings = Window:Tab({Title = "Settings", Icon = "settings"})
-Settings:Button({Title = "Show module status", Callback = function() notify("Status", statusText(), 10) print("[BWLite] " .. statusText()) end})
-
-local function unload()
-        for _, f in features do f.set(false) end
-        jumpFlags.inf, jumpFlags.dbl = false, false
-        jumpRefresh()
-        ESP.Box, ESP.Line, ESP.Skel, ESP.Holo, ESP.Info = false, false, false, false, false
-        espRefresh()
-        rootMaid:Clean()
-        pcall(function() Window:Destroy() end)
-        shared.BWLite = nil
-end
-Settings:Button({Title = "Unload script", Callback = unload})
-shared.BWLite = {Unload = unload}
-
-pcall(function() Window:SelectTab(1) end)
-notify("BedWars Lite v2", "Loaded. Toggle menu: RightShift.", 4)
+Notify("Nova Hub carregado")
+return Hub
