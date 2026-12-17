@@ -1,1247 +1,662 @@
--- Gravar rota • drip menu
--- criador: angel
+--[[
+    Drone | by Angel
+    Script local. O item e o drone aparecem só pra quem executou.
+]]
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
-local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
-local HttpService = game:GetService("HttpService")
-local LocalPlayer = Players.LocalPlayer
+local UIS = game:GetService("UserInputService")
 
+local player = Players.LocalPlayer
 local env = (getgenv and getgenv()) or _G
-if env.AngelRecorderCleanup then
-    pcall(env.AngelRecorderCleanup)
-end
 
-local connections = {}
-local function track(conn)
-    table.insert(connections, conn)
-    return conn
-end
+local TAG = "DroneByAngel"
+local STEP = TAG .. "_Step"
+local SIZE_FILE = "DroneAngel_tamanho.txt"
+local HOTBAR_SLOTS = 6
 
-local WALK_ID = "rbxassetid://134324036420171"
-local RUN_ID = "rbxassetid://121782197080628"
-
-local C = {
-    Text    = Color3.fromRGB(244, 244, 246),
-    TextDim = Color3.fromRGB(158, 160, 168),
-    Line    = Color3.fromRGB(78, 80, 88),
-    Shine   = Color3.fromRGB(214, 216, 224),
-    Red     = Color3.fromRGB(226, 76, 88),
-    Green   = Color3.fromRGB(94, 212, 142),
-    Amber   = Color3.fromRGB(236, 186, 90),
-    White   = Color3.new(1, 1, 1),
+local MODES = {
+    { name = "Lento", speed = 22, climb = 14 },
+    { name = "Normal", speed = 45, climb = 26 },
+    { name = "Rápido", speed = 72, climb = 40 },
 }
 
-local G = {
-    Window = { Color3.fromRGB(40, 41, 46), Color3.fromRGB(8, 8, 10) },
-    Panel  = { Color3.fromRGB(30, 31, 35), Color3.fromRGB(17, 17, 20) },
-    Button = { Color3.fromRGB(62, 64, 71), Color3.fromRGB(31, 32, 37) },
-    Main   = { Color3.fromRGB(116, 119, 128), Color3.fromRGB(56, 58, 65) },
-    Danger = { Color3.fromRGB(154, 48, 60), Color3.fromRGB(86, 24, 34) },
+local COLOR = {
+    carbon = Color3.fromRGB(21, 22, 24),
+    graphite = Color3.fromRGB(47, 49, 53),
+    gunmetal = Color3.fromRGB(70, 73, 78),
+    steel = Color3.fromRGB(128, 131, 137),
+    silver = Color3.fromRGB(184, 187, 192),
+    glass = Color3.fromRGB(9, 11, 16),
+    white = Color3.fromRGB(236, 238, 242),
+    dim = Color3.fromRGB(150, 153, 161),
+    red = Color3.fromRGB(255, 62, 52),
+    green = Color3.fromRGB(80, 235, 135),
 }
 
--- arquivos ---------------------------------------------------------------
-
-local FOLDER = "DripRotas"
-local canFS = (writefile and readfile) and true or false
-local hasFolder = (makefolder and isfolder) and true or false
-local PREFIX = hasFolder and (FOLDER .. "/") or (FOLDER .. "_")
-local SIZE_FILE = PREFIX .. "tamanho2.txt"
-local INDEX_FILE = PREFIX .. "lista.txt"
-
-local function ensureFolder()
-    if not hasFolder then return end
-    pcall(function()
-        if not isfolder(FOLDER) then makefolder(FOLDER) end
-    end)
+if env.__DroneByAngel then
+    pcall(env.__DroneByAngel.Destroy)
 end
 
-local function readText(path)
-    local ok, content = pcall(readfile, path)
-    if ok and type(content) == "string" then return content end
-    return nil
+local cons, toolCons, flightCons = {}, {}, {}
+local flight = nil
+local mode = 2
+local climbInput, keyUp, keyDown = 0, false, false
+local tool, ui
+
+local function disconnectAll(list)
+    for _, c in ipairs(list) do c:Disconnect() end
+    table.clear(list)
 end
-
-local function readIndex()
-    local list = {}
-    for line in (readText(INDEX_FILE) or ""):gmatch("[^\r\n]+") do
-        table.insert(list, line)
-    end
-    return list
-end
-
-local function addToIndex(path)
-    local list = readIndex()
-    if table.find(list, path) then return end
-    table.insert(list, path)
-    pcall(writefile, INDEX_FILE, table.concat(list, "\n"))
-end
-
-local function safeName(name)
-    local s = tostring(name):gsub("[^%w_%-]", "_")
-    if s == "" then s = "rota" end
-    return s
-end
-
-local function rnd(n, d)
-    local m = 10 ^ d
-    return math.floor(n * m + 0.5) / m
-end
-
-local function compress(data)
-    local out = table.create(#data)
-    for i, p in ipairs(data) do
-        local cf = table.create(12)
-        for k, v in ipairs(p.CF) do cf[k] = rnd(v, 5) end
-        local anims = {}
-        for _, a in ipairs(p.Animations or {}) do
-            table.insert(anims, {
-                Id = a.Id,
-                Speed = rnd(a.Speed or 1, 3),
-                Weight = rnd(a.Weight or 1, 3),
-                Priority = a.Priority,
-            })
-        end
-        out[i] = {
-            Time = rnd(p.Time, 4),
-            CF = cf,
-            Velocity = { rnd(p.Velocity[1], 3), rnd(p.Velocity[2], 3), rnd(p.Velocity[3], 3) },
-            State = p.State,
-            Animations = anims,
-        }
-    end
-    return out
-end
-
-local KEY = "dR1p#angel!7Xq29vK"
-local ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-local ENC, DEC = {}, {}
-for i = 1, #ALPHA do
-    local ch = ALPHA:sub(i, i)
-    ENC[i - 1] = ch
-    DEC[ch] = i - 1
-end
-
-local function encode(str)
-    local n, kl = #str, #KEY
-    local bytes = table.create(n)
-    for i = 1, n do
-        bytes[i] = bit32.bxor(string.byte(str, i), string.byte(KEY, (i - 1) % kl + 1), (i * 7) % 256)
-    end
-    local out = {}
-    for i = 1, n, 3 do
-        local a, b, c = bytes[i], bytes[i + 1], bytes[i + 2]
-        local v = a * 65536 + (b or 0) * 256 + (c or 0)
-        local piece = ENC[math.floor(v / 262144) % 64] .. ENC[math.floor(v / 4096) % 64]
-        piece = piece .. (b and ENC[math.floor(v / 64) % 64] or "=") .. (c and ENC[v % 64] or "=")
-        out[#out + 1] = piece
-    end
-    return "DRIP1" .. table.concat(out)
-end
-
-local function decode(raw)
-    if raw:sub(1, 5) ~= "DRIP1" then return nil end
-    raw = raw:sub(6)
-    local kl = #KEY
-    local bytes, count = {}, 0
-    for i = 1, #raw, 4 do
-        local c1, c2 = DEC[raw:sub(i, i)], DEC[raw:sub(i + 1, i + 1)]
-        local c3, c4 = DEC[raw:sub(i + 2, i + 2)], DEC[raw:sub(i + 3, i + 3)]
-        if not c1 or not c2 then break end
-        local v = c1 * 262144 + c2 * 4096 + (c3 or 0) * 64 + (c4 or 0)
-        count = count + 1
-        bytes[count] = math.floor(v / 65536) % 256
-        if c3 then count = count + 1 bytes[count] = math.floor(v / 256) % 256 end
-        if c4 then count = count + 1 bytes[count] = v % 256 end
-    end
-    local chars = {}
-    for i = 1, count do
-        chars[i] = string.char(bit32.bxor(bytes[i], string.byte(KEY, (i - 1) % kl + 1), (i * 7) % 256))
-    end
-    local parts = {}
-    for i = 1, count, 4096 do
-        parts[#parts + 1] = table.concat(chars, "", i, math.min(i + 4095, count))
-    end
-    return table.concat(parts)
-end
-
-local savedRoutes = {}
-
-local function saveToDisk(name, entry)
-    if not canFS then return false end
-    ensureFolder()
-    local ok, saved = pcall(function()
-        local content = encode(HttpService:JSONEncode({
-            Name = name,
-            Duracao = entry.Duracao,
-            Pontos = entry.Pontos,
-            Data = compress(entry.Data),
-        }))
-        writefile(entry.File, content)
-        return readfile(entry.File) == content
-    end)
-    if ok and saved then
-        addToIndex(entry.File)
-        return true
-    end
-    return false
-end
-
-local function deleteFromDisk(entry)
-    if not canFS or not entry.File then return end
-    if not (delfile and pcall(delfile, entry.File)) then
-        pcall(writefile, entry.File, "")
-    end
-end
-
-local function loadAllFromDisk()
-    if not canFS then return 0 end
-    ensureFolder()
-    local paths, seen = {}, {}
-    local function addPath(path)
-        path = tostring(path)
-        local file = path:match("[^/\\]+$")
-        if file and file:sub(-5) == ".drip" and not seen[file] then
-            seen[file] = true
-            table.insert(paths, path)
-        end
-    end
-    for _, path in ipairs(readIndex()) do addPath(path) end
-    if listfiles then
-        local ok, files = pcall(listfiles, hasFolder and FOLDER or "")
-        if ok and type(files) == "table" then
-            for _, path in ipairs(files) do addPath(path) end
-        end
-    end
-
-    local count = 0
-    for _, path in ipairs(paths) do
-        pcall(function()
-            local plain = decode(readText(path) or readText(PREFIX .. path:match("[^/\\]+$")) or "")
-            if not plain then return end
-            local decoded = HttpService:JSONDecode(plain)
-            if type(decoded) == "table" and type(decoded.Data) == "table" and #decoded.Data > 0 then
-                local name = decoded.Name or "rota"
-                local base, n = name, 2
-                while savedRoutes[name] do
-                    name = base .. "_" .. n
-                    n = n + 1
-                end
-                savedRoutes[name] = {
-                    Duracao = decoded.Duracao or 0,
-                    Pontos = decoded.Pontos or #decoded.Data,
-                    Data = decoded.Data,
-                    File = path,
-                }
-                count = count + 1
-            end
-        end)
-    end
-    return count
-end
-
--- animacoes globais ------------------------------------------------------
-
-local originalAnims = {}
-
-local function reloadAnimate(char, animate)
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    animate.Disabled = true
-    if hum then
-        for _, t in ipairs(hum:GetPlayingAnimationTracks()) do t:Stop(0) end
-    end
-    task.wait()
-    animate.Disabled = false
-end
-
-local function applyGlobalAnims(char)
-    task.spawn(function()
-        local animate = char:WaitForChild("Animate", 10)
-        if not animate then return end
-        for folderName, id in pairs({ walk = WALK_ID, run = RUN_ID }) do
-            local folder = animate:WaitForChild(folderName, 5)
-            if folder then
-                for _, anim in ipairs(folder:GetChildren()) do
-                    if anim:IsA("Animation") then
-                        if not originalAnims[anim] then originalAnims[anim] = anim.AnimationId end
-                        anim.AnimationId = id
-                    end
-                end
-            end
-        end
-        reloadAnimate(char, animate)
-    end)
-end
-
-local function restoreGlobalAnims()
-    for anim, id in pairs(originalAnims) do
-        if anim.Parent then anim.AnimationId = id end
-    end
-    local char = LocalPlayer.Character
-    local animate = char and char:FindFirstChild("Animate")
-    if animate then task.spawn(reloadAnimate, char, animate) end
-end
-
--- interface --------------------------------------------------------------
 
 local function new(class, props, parent)
-    local inst = Instance.new(class)
-    for k, v in pairs(props or {}) do inst[k] = v end
-    if parent then inst.Parent = parent end
-    return inst
+    local obj = Instance.new(class)
+    for k, v in pairs(props) do obj[k] = v end
+    obj.Parent = parent
+    return obj
 end
 
-local function tween(inst, time, props, style)
-    local t = TweenService:Create(inst, TweenInfo.new(time, style or Enum.EasingStyle.Quint, Enum.EasingDirection.Out), props)
+local function tween(obj, time, goal, style)
+    local t = TweenService:Create(obj, TweenInfo.new(time, style or Enum.EasingStyle.Quint), goal)
     t:Play()
     return t
 end
 
-local function corner(inst, r)
-    return new("UICorner", { CornerRadius = UDim.new(0, r) }, inst)
+-- modelo -----------------------------------------------------------------
+
+local function newPart(name, size, color, material)
+    return new("Part", {
+        Name = name, Size = size, Color = color,
+        Material = material or Enum.Material.SmoothPlastic,
+        CanCollide = false, CanQuery = false, CanTouch = false,
+        Massless = true, CastShadow = size.Magnitude > 1,
+    })
 end
 
-local function stroke(inst, color, thick, transp)
-    return new("UIStroke", {
-        Color = color, Thickness = thick or 1, Transparency = transp or 0,
-        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-    }, inst)
+local function weld(base, part, offset)
+    part.CFrame = base.CFrame * offset
+    local w = new("Weld", { Part0 = base, Part1 = part, C0 = offset }, part)
+    return w
 end
 
-local function gradient(inst, pair, rot)
-    inst.BackgroundColor3 = C.White
-    return new("UIGradient", {
-        Color = ColorSequence.new(pair[1], pair[2]),
-        Rotation = rot or 90,
-    }, inst)
-end
+local function buildDrone()
+    local model = new("Model", { Name = TAG .. "_Model" })
+    local core = newPart("Core", Vector3.one, COLOR.carbon)
+    core.Transparency = 1
+    core.Anchored = true
+    core.Parent = model
+    model.PrimaryPart = core
 
-local function label(parent, text, size, pos, textSize, color, font, align)
-    return new("TextLabel", {
-        Size = size, Position = pos,
-        BackgroundTransparency = 1,
-        Font = font or Enum.Font.GothamMedium,
-        Text = text,
-        TextColor3 = color or C.Text,
-        TextSize = textSize or 11,
-        TextXAlignment = align or Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
-    }, parent)
-end
+    local drone = { model = model, core = core, parts = {}, props = {}, strobes = {}, gui = nil }
 
-local function makeButton(parent, text, pair, size, pos, textSize)
-    local b = new("TextButton", {
-        Size = size, Position = pos,
-        Text = "",
-        BorderSizePixel = 0,
-        AutoButtonColor = false,
-    }, parent)
-    corner(b, 8)
-    local grad = gradient(b, pair)
-    local line = stroke(b, C.Line, 1, 0.35)
-    local txt = label(b, text, UDim2.new(1, -8, 1, 0), UDim2.new(0, 4, 0, 0),
-        textSize or 12, C.Text, Enum.Font.GothamBold, Enum.TextXAlignment.Center)
-    local press = new("UIScale", {}, b)
-
-    local function release()
-        tween(press, 0.25, { Scale = 1 }, Enum.EasingStyle.Back)
-        tween(line, 0.2, { Color = C.Line, Transparency = 0.35 })
+    local function box(base, size, offset, color, material)
+        local p = newPart("Part", size, color, material)
+        weld(base, p, offset)
+        p.Parent = model
+        table.insert(drone.parts, p)
+        return p
     end
-    track(b.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
-            tween(press, 0.08, { Scale = 0.94 })
-            tween(line, 0.08, { Color = C.Shine, Transparency = 0 })
+
+    -- cilindro em pé por padrão; "z" deita apontando pra frente
+    local function tube(base, height, diameter, offset, color, material, axis)
+        local turn = axis == "z" and CFrame.Angles(0, math.pi / 2, 0) or CFrame.Angles(0, 0, math.pi / 2)
+        local p = box(base, Vector3.new(height, diameter, diameter), offset * turn, color, material)
+        p.Shape = Enum.PartType.Cylinder
+        return p
+    end
+
+    local function sphere(base, diameter, offset, color, material)
+        local p = box(base, Vector3.one * diameter, offset, color, material)
+        p.Shape = Enum.PartType.Ball
+        return p
+    end
+
+    local metal, plastic, neon = Enum.Material.Metal, Enum.Material.Plastic, Enum.Material.Neon
+    local at, rot, V = CFrame.new, CFrame.Angles, Vector3.new
+
+    -- fuselagem
+    box(core, V(1.75, 0.44, 3), at(0, -0.14, 0), COLOR.carbon)
+    box(core, V(1.54, 0.34, 2.3), at(0, 0.24, 0.15), COLOR.graphite)
+    box(core, V(1.54, 0.24, 0.85), at(0, 0.21, -1.17) * rot(math.rad(-22), 0, 0), COLOR.graphite)
+    box(core, V(1.54, 0.24, 0.65), at(0, 0.23, 1.44) * rot(math.rad(22), 0, 0), COLOR.graphite)
+    box(core, V(1.1, 0.06, 1.2), at(0, 0.43, 0.2), COLOR.carbon)
+    for _, side in ipairs({ -1, 1 }) do
+        tube(core, 3, 0.44, at(side * 0.875, -0.14, 0), COLOR.carbon, nil, "z")
+        tube(core, 2.3, 0.34, at(side * 0.77, 0.24, 0.15), COLOR.graphite, nil, "z")
+        box(core, V(0.03, 0.02, 2.2), at(side * 0.57, 0.465, 0.2), COLOR.steel, metal)
+        for i = 0, 5 do
+            box(core, V(0.03, 0.1, 0.06), at(side * 1.09, -0.08, -0.35 + i * 0.16), COLOR.gunmetal, metal)
         end
-    end))
-    track(b.InputEnded:Connect(release))
-
-    local function setLook(newText, newPair)
-        txt.Text = newText
-        grad.Color = ColorSequence.new(newPair[1], newPair[2])
+        -- antenas e trem de pouso
+        tube(core, 0.75, 0.05, at(side * 0.5, 0.75, 1.3) * rot(math.rad(18), 0, math.rad(-side * 14)), COLOR.carbon)
+        for _, z in ipairs({ -0.45, 0.95 }) do
+            box(core, V(0.09, 0.62, 0.11), at(side * 0.86, -0.62, z) * rot(0, 0, math.rad(side * 10)), COLOR.graphite, plastic)
+        end
+        tube(core, 2.1, 0.1, at(side * 0.93, -0.94, 0.25), COLOR.carbon, plastic, "z")
+        -- sensores de obstáculo
+        tube(core, 0.08, 0.2, at(side * 0.45, 0.02, -1.53), COLOR.gunmetal, metal, "z")
+        tube(core, 0.09, 0.12, at(side * 0.45, 0.02, -1.54), COLOR.glass, Enum.Material.Glass, "z")
     end
-    return b, setLook
+
+    -- GPS
+    tube(core, 0.22, 0.12, at(0, 0.56, 0.6), COLOR.gunmetal, metal)
+    tube(core, 0.1, 0.62, at(0, 0.71, 0.6), COLOR.graphite)
+    tube(core, 0.02, 0.4, at(0, 0.77, 0.6), COLOR.silver, metal)
+
+    -- gimbal e câmera
+    box(core, V(0.8, 0.12, 0.5), at(0, -0.42, -1.3), COLOR.gunmetal, metal)
+    for _, side in ipairs({ -1, 1 }) do
+        box(core, V(0.07, 0.5, 0.12), at(side * 0.36, -0.66, -1.5), COLOR.graphite, metal)
+    end
+    box(core, V(0.6, 0.46, 0.5), at(0, -0.7, -1.62), COLOR.carbon)
+    tube(core, 0.12, 0.44, at(0, -0.7, -1.9), COLOR.gunmetal, metal, "z")
+    tube(core, 0.08, 0.32, at(0, -0.7, -1.95), COLOR.glass, Enum.Material.Glass, "z").Reflectance = 0.2
+    sphere(core, 0.08, at(0.05, -0.65, -1.98), COLOR.steel, Enum.Material.Glass)
+
+    -- bateria
+    box(core, V(1.3, 0.3, 1.5), at(0, -0.49, 0.65), COLOR.graphite)
+    for i = 0, 4 do
+        box(core, V(0.9, 0.02, 0.05), at(0, -0.65, 0.2 + i * 0.22), COLOR.carbon)
+    end
+    for i = 0, 3 do
+        box(core, V(0.08, 0.05, 0.03), at(-0.3 + i * 0.2, -0.45, 1.41), COLOR.green, neon)
+    end
+
+    -- braços, motores e hélices
+    for index, yaw in ipairs({ 45, -45, 135, -135 }) do
+        local front = math.abs(yaw) < 90
+        local arm = rot(0, math.rad(yaw), 0)
+        local function on(x, y, z) return arm * at(x, y, z) end
+
+        box(core, V(0.4, 0.24, 2.7), on(0, 0, -2.35), COLOR.carbon, plastic)
+        box(core, V(0.22, 0.05, 2), on(0, 0.14, -2.45), COLOR.graphite)
+        box(core, V(0.62, 0.34, 0.5), on(0, 0, -1.55), COLOR.gunmetal, metal)
+        tube(core, 0.4, 0.14, on(0, 0, -1.55), COLOR.steel, metal)
+
+        tube(core, 0.16, 0.95, on(0, 0.05, -3.55), COLOR.graphite, metal)
+        tube(core, 0.42, 0.8, on(0, 0.34, -3.55), COLOR.carbon, metal)
+        for i = 0, 2 do
+            tube(core, 0.025, 0.84, on(0, 0.23 + i * 0.1, -3.55), COLOR.gunmetal, metal)
+        end
+        tube(core, 0.1, 0.58, on(0, 0.6, -3.55), COLOR.steel, metal)
+        tube(core, 0.22, 0.14, on(0, 0.76, -3.55), COLOR.silver, metal)
+
+        box(core, V(0.16, 0.06, 0.16), on(0, -0.14, -3.55), front and COLOR.white or COLOR.red, neon)
+        if not front then
+            table.insert(drone.strobes, box(core, V(0.1, 0.04, 0.1), on(0, 0.14, -3), COLOR.red, neon))
+        end
+
+        local base = arm * at(0, 0.92, -3.55)
+        local hub = newPart("Hub", Vector3.one * 0.2, COLOR.carbon)
+        hub.Transparency = 1
+        local motor = weld(core, hub, base)
+        hub.Parent = model
+        tube(hub, 0.14, 0.38, at(0, 0, 0), COLOR.gunmetal, metal)
+        tube(hub, 0.12, 0.16, at(0, 0.1, 0), COLOR.silver, metal)
+        for _, s in ipairs({ -1, 1 }) do
+            box(hub, V(0.75, 0.04, 0.32), at(s * 0.52, 0, 0) * rot(s * math.rad(11), 0, 0), COLOR.carbon, plastic)
+            box(hub, V(0.75, 0.03, 0.25), at(s * 1.25, 0.01, 0.02) * rot(s * math.rad(7), 0, 0), COLOR.carbon, plastic)
+            box(hub, V(0.2, 0.03, 0.2), at(s * 1.72, 0.02, 0.03), COLOR.silver, plastic)
+        end
+        local disc = tube(hub, 0.01, 3.65, at(0, 0.03, 0), COLOR.steel)
+        disc.Transparency = 1
+        disc.CastShadow = false
+
+        local dir = (index == 1 or index == 4) and 1 or -1
+        table.insert(drone.props, { weld = motor, base = base, dir = dir, disc = disc })
+    end
+
+    -- placa traseira
+    local plate = box(core, V(1.5, 0.46, 0.05), at(0, -0.06, 1.525), COLOR.carbon)
+    local gui = new("SurfaceGui", {
+        Face = Enum.NormalId.Back, Adornee = plate, LightInfluence = 0,
+        SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud, PixelsPerStud = 300,
+    }, plate)
+    new("TextLabel", {
+        BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Text = "ANGEL",
+        Font = Enum.Font.GothamBlack, TextScaled = true, TextColor3 = COLOR.silver,
+    }, gui)
+    drone.gui = gui
+
+    return drone
 end
 
-local guiParent
-do
-    local ok, h = pcall(function() return gethui and gethui() end)
-    if ok and h then
-        guiParent = h
-    else
-        guiParent = LocalPlayer:WaitForChild("PlayerGui")
-    end
+-- interface --------------------------------------------------------------
+
+local function round(obj, radius)
+    new("UICorner", { CornerRadius = UDim.new(0, radius) }, obj)
 end
 
-local ScreenGui = new("ScreenGui", {
-    Name = "AngelRecorder",
-    ResetOnSpawn = false,
-    IgnoreGuiInset = true,
-    DisplayOrder = 999,
-    ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-}, guiParent)
+local function shade(obj, top, bottom)
+    obj.BackgroundColor3 = Color3.new(1, 1, 1)
+    return new("UIGradient", { Color = ColorSequence.new(top, bottom), Rotation = 90 }, obj)
+end
 
-local FloatButton = new("TextButton", {
-    Size = UDim2.new(0, 42, 0, 42),
-    Position = UDim2.new(0, 12, 0.5, -21),
-    Text = "",
-    BorderSizePixel = 0,
-    AutoButtonColor = false,
-    Active = true,
-}, ScreenGui)
-corner(FloatButton, 21)
-gradient(FloatButton, G.Window, 120)
-local FloatStroke = stroke(FloatButton, C.White, 1.6)
-label(FloatButton, "GR", UDim2.new(1, 0, 1, 0), UDim2.new(), 14, C.Text,
-    Enum.Font.GothamBlack, Enum.TextXAlignment.Center)
+local DARK_A, DARK_B = Color3.fromRGB(42, 43, 48), Color3.fromRGB(10, 10, 12)
+local BTN_A, BTN_B = Color3.fromRGB(64, 66, 73), Color3.fromRGB(32, 33, 38)
+local ON_A, ON_B = Color3.fromRGB(134, 137, 146), Color3.fromRGB(72, 74, 82)
 
-local WIDTH, HEIGHT = 400, 252
+local function text(parent, value, x, y, w, h, size, color)
+    return new("TextLabel", {
+        BackgroundTransparency = 1, Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h),
+        Text = value, TextSize = size, TextColor3 = color or COLOR.white, Font = Enum.Font.GothamBold,
+    }, parent)
+end
 
-local viewport = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(800, 400)
-local userScale = math.clamp(math.min(viewport.X / 580, viewport.Y / 480), 0.55, 0.8)
-if canFS then
-    pcall(function()
-        userScale = math.clamp(tonumber(readText(SIZE_FILE)) or userScale, 0.5, 1.3)
+local function button(parent, value, x, y, w, h)
+    local b = new("TextButton", {
+        Text = "", AutoButtonColor = false, BorderSizePixel = 0,
+        Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h),
+    }, parent)
+    round(b, 8)
+    local gradient = shade(b, BTN_A, BTN_B)
+    text(b, value, 0, 0, w, h, 11)
+    local press = new("UIScale", {}, b)
+    b.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
+            tween(press, 0.08, { Scale = 0.94 })
+        end
     end)
+    b.InputEnded:Connect(function()
+        tween(press, 0.2, { Scale = 1 }, Enum.EasingStyle.Back)
+    end)
+    return b, gradient
 end
 
-local MainFrame = new("Frame", {
-    Size = UDim2.new(0, WIDTH, 0, HEIGHT),
-    Position = UDim2.new(0.5, -WIDTH * userScale / 2, 0.5, -HEIGHT * userScale / 2),
-    BorderSizePixel = 0,
-    Active = true,
-    Visible = false,
-}, ScreenGui)
-corner(MainFrame, 14)
-gradient(MainFrame, G.Window, 115)
-local MainStroke = stroke(MainFrame, C.White, 1.4)
-local MainScale = new("UIScale", { Scale = userScale }, MainFrame)
-
-local function shimmerStroke(line)
-    local g = new("UIGradient", {
-        Color = ColorSequence.new({
-            ColorSequenceKeypoint.new(0, C.Line),
-            ColorSequenceKeypoint.new(0.5, C.Shine),
-            ColorSequenceKeypoint.new(1, C.Line),
-        }),
-        Rotation = 20,
-        Offset = Vector2.new(-1, 0),
-    }, line)
-    TweenService:Create(g, TweenInfo.new(2.8, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, false, 1.5),
-        { Offset = Vector2.new(1, 0) }):Play()
-end
-shimmerStroke(MainStroke)
-shimmerStroke(FloatStroke)
-
-local TitleBar = new("Frame", {
-    Size = UDim2.new(1, -8, 0, 28),
-    Position = UDim2.new(0, 4, 0, 4),
-    BorderSizePixel = 0,
-    Active = true,
-    ClipsDescendants = true,
-}, MainFrame)
-corner(TitleBar, 10)
-gradient(TitleBar, G.Button)
-
-local Sheen = new("Frame", {
-    Size = UDim2.new(0, 90, 1, 0),
-    Position = UDim2.new(-0.3, 0, 0, 0),
-    BackgroundColor3 = C.White,
-    BorderSizePixel = 0,
-}, TitleBar)
-new("UIGradient", {
-    Transparency = NumberSequence.new({
-        NumberSequenceKeypoint.new(0, 1),
-        NumberSequenceKeypoint.new(0.5, 0.91),
-        NumberSequenceKeypoint.new(1, 1),
-    }),
-}, Sheen)
-TweenService:Create(Sheen, TweenInfo.new(2.2, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, false, 3),
-    { Position = UDim2.new(1.1, 0, 0, 0) }):Play()
-
-label(TitleBar, "Gravar rota • drip menu", UDim2.new(1, -140, 1, 0), UDim2.new(0, 11, 0, 0),
-    12, C.Text, Enum.Font.GothamBold)
-label(TitleBar, "criador: angel", UDim2.new(0, 90, 1, 0), UDim2.new(1, -124, 0, 0),
-    10, C.TextDim, Enum.Font.GothamMedium, Enum.TextXAlignment.Right)
-
-local CloseBtn = makeButton(TitleBar, "", G.Danger, UDim2.new(0, 20, 0, 20), UDim2.new(1, -25, 0, 4))
-for _, rot in ipairs({ 45, -45 }) do
-    new("Frame", {
-        AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.new(0.5, 0, 0.5, 0),
-        Size = UDim2.new(0, 10, 0, 2),
-        Rotation = rot,
-        BackgroundColor3 = C.White,
-        BorderSizePixel = 0,
-    }, CloseBtn)
-end
-
-local function panel(x, title)
-    local card = new("Frame", {
-        Size = UDim2.new(0, 189, 0, 184),
-        Position = UDim2.new(0, x, 0, 37),
-        BorderSizePixel = 0,
-    }, MainFrame)
-    corner(card, 11)
-    gradient(card, G.Panel)
-    stroke(card, C.Line, 1, 0.3)
-    label(card, title, UDim2.new(1, -16, 0, 22), UDim2.new(0, 9, 0, 2), 11, C.Text, Enum.Font.GothamBold)
-    new("Frame", {
-        Size = UDim2.new(1, -16, 0, 1),
-        Position = UDim2.new(0, 8, 0, 24),
-        BackgroundColor3 = C.Line,
-        BorderSizePixel = 0,
-    }, card)
-    return new("Frame", {
-        Size = UDim2.new(1, -14, 0, 154),
-        Position = UDim2.new(0, 7, 0, 29),
-        BackgroundTransparency = 1,
-    }, card)
-end
-
-local Left = panel(7, "Gravar nova rota")
-local Right = panel(204, "Rotas salvas")
-
-local TimerFrame = new("Frame", { Size = UDim2.new(1, 0, 0, 52), BorderSizePixel = 0 }, Left)
-corner(TimerFrame, 10)
-gradient(TimerFrame, G.Panel)
-local TimerStroke = stroke(TimerFrame, C.Line, 1.2)
-local TimerLabel = label(TimerFrame, "00:00.000", UDim2.new(1, 0, 1, 0), UDim2.new(),
-    26, C.Text, Enum.Font.Code, Enum.TextXAlignment.Center)
-
-local StatusDot = new("Frame", {
-    Size = UDim2.new(0, 7, 0, 7),
-    Position = UDim2.new(0, 3, 0, 62),
-    BackgroundColor3 = C.TextDim,
-    BorderSizePixel = 0,
-}, Left)
-corner(StatusDot, 4)
-local StatusLabel = label(Left, "Parado", UDim2.new(1, -16, 0, 16), UDim2.new(0, 16, 0, 57), 11)
-
-local pulse
-local function setStatus(text, kind)
-    local color = C.TextDim
-    if kind == "rec" then color = C.Red
-    elseif kind == "play" then color = C.Shine
-    elseif kind == "ok" then color = C.Green
-    elseif kind == "warn" then color = C.Amber end
-    StatusLabel.Text = text
-    StatusDot.BackgroundColor3 = color
-    if pulse then pulse:Cancel() pulse = nil end
-    StatusDot.BackgroundTransparency = 0
-    if kind == "rec" or kind == "play" then
-        pulse = TweenService:Create(StatusDot, TweenInfo.new(0.6, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
-            { BackgroundTransparency = 0.8 })
-        pulse:Play()
-    end
-end
-
-local RecordBtn, setRecordLook = makeButton(Left, "Gravar", G.Main,
-    UDim2.new(1, 0, 0, 34), UDim2.new(0, 0, 0, 82), 13)
-local TestBtn, setTestLook = makeButton(Left, "Testar", G.Button,
-    UDim2.new(0.5, -3, 0, 32), UDim2.new(0, 0, 0, 122))
-local SaveBtn = makeButton(Left, "Salvar", G.Button,
-    UDim2.new(0.5, -3, 0, 32), UDim2.new(0.5, 3, 0, 122))
-
-local CountLabel = label(Right, "", UDim2.new(1, 0, 0, 14), UDim2.new(0, 2, 0, 0), 10, C.TextDim)
-
-local DropBtn, setDropLook = makeButton(Right, "", G.Panel, UDim2.new(1, 0, 0, 32), UDim2.new(0, 0, 0, 18), 11)
-local Arrow = new("Frame", {
-    Size = UDim2.new(0, 12, 0, 8),
-    Position = UDim2.new(1, -22, 0.5, -4),
-    BackgroundTransparency = 1,
-}, DropBtn)
-for _, side in ipairs({ { 3.5, 40 }, { 8.5, -40 } }) do
-    new("Frame", {
-        AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.new(0, side[1], 0.5, 0),
-        Size = UDim2.new(0, 7, 0, 2),
-        Rotation = side[2],
-        BackgroundColor3 = C.Shine,
-        BorderSizePixel = 0,
-    }, Arrow)
-end
-
-local InfoLabel = label(Right, "", UDim2.new(1, -4, 0, 20), UDim2.new(0, 2, 0, 56),
-    10, C.TextDim, Enum.Font.Code, Enum.TextXAlignment.Center)
-
-local PlayBtn, setPlayLook = makeButton(Right, "Reproduzir", G.Main,
-    UDim2.new(1, 0, 0, 34), UDim2.new(0, 0, 0, 82), 13)
-local DeleteBtn, setDeleteLook = makeButton(Right, "Apagar rota", G.Danger,
-    UDim2.new(1, 0, 0, 32), UDim2.new(0, 0, 0, 122))
-
-local DropList = new("ScrollingFrame", {
-    Size = UDim2.new(1, 0, 0, 0),
-    Position = UDim2.new(0, 0, 0, 54),
-    BorderSizePixel = 0,
-    CanvasSize = UDim2.new(),
-    ScrollBarThickness = 3,
-    ScrollBarImageColor3 = C.Shine,
-    ScrollingDirection = Enum.ScrollingDirection.Y,
-    Visible = false,
-    Active = true,
-    ZIndex = 5,
-}, Right)
-corner(DropList, 8)
-gradient(DropList, G.Panel)
-stroke(DropList, C.Line, 1)
-new("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }, DropList)
-
--- cronometro -------------------------------------------------------------
-
-local timerStartTime, timerFrozen, timerRunning, timerConnection = 0, 0, false, nil
-
-local function formatTime(t)
-    if t < 0 then t = 0 end
-    local mins = math.floor(t / 60)
-    return string.format("%02d:%06.3f", mins, t - mins * 60)
-end
-
-local function updateTimerDisplay()
-    TimerLabel.Text = formatTime(timerRunning and (os.clock() - timerStartTime) or timerFrozen)
-end
-
-local function startTimer()
-    timerStartTime = os.clock()
-    timerRunning = true
-    timerFrozen = 0
-    if timerConnection then timerConnection:Disconnect() end
-    timerConnection = RunService.RenderStepped:Connect(updateTimerDisplay)
-    tween(TimerStroke, 0.3, { Color = C.Shine })
-end
-
-local function stopTimer()
-    if timerRunning then timerFrozen = os.clock() - timerStartTime end
-    timerRunning = false
-    if timerConnection then timerConnection:Disconnect() timerConnection = nil end
-    updateTimerDisplay()
-    tween(TimerStroke, 0.3, { Color = C.Line })
-end
-
--- arrastar, abrir e redimensionar ----------------------------------------
-
-local function isPress(input)
-    return input.UserInputType == Enum.UserInputType.MouseButton1
-        or input.UserInputType == Enum.UserInputType.Touch
-end
-
-local function onDrag(handle, onStart, onMove, onEnd)
-    local active, origin = nil, nil
-    track(handle.InputBegan:Connect(function(input)
-        if not isPress(input) or active then return end
-        active, origin = input, input.Position
+local function drag(handle, onStart, onMove, onEnd)
+    local current, origin
+    table.insert(cons, handle.InputBegan:Connect(function(input)
+        local kind = input.UserInputType
+        if current or (kind ~= Enum.UserInputType.Touch and kind ~= Enum.UserInputType.MouseButton1) then return end
+        current, origin = input, input.Position
         onStart()
-        local conn
-        conn = input.Changed:Connect(function()
+        local ended
+        ended = input.Changed:Connect(function()
             if input.UserInputState == Enum.UserInputState.End then
-                conn:Disconnect()
-                active = nil
+                ended:Disconnect()
+                current = nil
                 if onEnd then onEnd() end
             end
         end)
     end))
-    track(UserInputService.InputChanged:Connect(function(input)
-        if not active then return end
-        if input == active or input.UserInputType == Enum.UserInputType.MouseMovement then
+    table.insert(cons, UIS.InputChanged:Connect(function(input)
+        if current and (input == current or input.UserInputType == Enum.UserInputType.MouseMovement) then
             onMove(input.Position - origin)
         end
     end))
 end
 
-local function makeDraggable(handle, target, onTap)
-    local startPos, moved, t0
-    onDrag(handle, function()
-        startPos, moved, t0 = target.Position, false, os.clock()
-    end, function(d)
-        if d.Magnitude > 6 then moved = true end
-        if moved then
-            target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X,
-                startPos.Y.Scale, startPos.Y.Offset + d.Y)
-        end
+local function shimmer(obj)
+    local line = new("UIStroke", { Color = Color3.new(1, 1, 1), Thickness = 1.3,
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, obj)
+    local edge = Color3.fromRGB(70, 72, 80)
+    local g = new("UIGradient", {
+        Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, edge),
+            ColorSequenceKeypoint.new(0.5, Color3.fromRGB(205, 208, 216)),
+            ColorSequenceKeypoint.new(1, edge),
+        }),
+        Offset = Vector2.new(-1, 0), Rotation = 20,
+    }, line)
+    TweenService:Create(g, TweenInfo.new(2.8, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, false, 1.5),
+        { Offset = Vector2.new(1, 0) }):Play()
+end
+
+local goToDrone
+
+local function buildUI()
+    local gui = new("ScreenGui", { Name = TAG .. "_UI", ResetOnSpawn = false, IgnoreGuiInset = true,
+        DisplayOrder = 999, ZIndexBehavior = Enum.ZIndexBehavior.Sibling }, nil)
+    gui.Parent = (gethui and gethui()) or player:WaitForChild("PlayerGui")
+
+    local W, H = 300, 176
+    local view = workspace.CurrentCamera.ViewportSize
+    local size = math.clamp(math.min(view.X / 800, view.Y / 420), 0.65, 0.85)
+    if readfile then
+        local ok, saved = pcall(readfile, SIZE_FILE)
+        if ok then size = math.clamp(tonumber(saved) or size, 0.5, 1.3) end
+    end
+
+    local panel = new("Frame", {
+        Position = UDim2.fromOffset(math.max(view.X - W * size - 20, 0), view.Y * 0.08),
+        Size = UDim2.fromOffset(W, H), BorderSizePixel = 0, Active = true, Visible = false,
+    }, gui)
+    round(panel, 14)
+    shade(panel, DARK_A, DARK_B)
+    shimmer(panel)
+    local scale = new("UIScale", { Scale = size }, panel)
+
+    local header = new("Frame", { Size = UDim2.fromOffset(W, 30), BackgroundTransparency = 1, Active = true }, panel)
+    local dot = new("Frame", { Position = UDim2.fromOffset(11, 12), Size = UDim2.fromOffset(7, 7),
+        BackgroundColor3 = COLOR.green, BorderSizePixel = 0 }, header)
+    round(dot, 4)
+    text(header, "DRONE", 24, 6, 60, 19, 13).TextXAlignment = Enum.TextXAlignment.Left
+    text(header, "by Angel", W - 70, 6, 60, 19, 10, COLOR.dim).TextXAlignment = Enum.TextXAlignment.Right
+
+    -- alavanca de altitude
+    local track = new("Frame", { Position = UDim2.fromOffset(9, 34), Size = UDim2.fromOffset(52, 110),
+        BorderSizePixel = 0, Active = true }, panel)
+    round(track, 26)
+    shade(track, Color3.fromRGB(18, 18, 21), Color3.fromRGB(34, 35, 40))
+    text(track, "SOBE", 0, 6, 52, 12, 8, COLOR.dim)
+    text(track, "DESCE", 0, 92, 52, 12, 8, COLOR.dim)
+    local knob = new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.fromOffset(40, 40), BorderSizePixel = 0 }, track)
+    round(knob, 20)
+    shade(knob, ON_A, ON_B)
+    for i = -1, 1 do
+        new("Frame", { Position = UDim2.fromOffset(12, 19 + i * 5), Size = UDim2.fromOffset(16, 2),
+            BackgroundColor3 = COLOR.white, BorderSizePixel = 0 }, knob)
+    end
+    drag(track, function() end, function(delta)
+        climbInput = math.clamp(-delta.Y / (34 * scale.Scale), -1, 1)
+        knob.Position = UDim2.new(0.5, 0, 0.5, -climbInput * 32)
     end, function()
-        if onTap and not moved and os.clock() - t0 < 0.4 then onTap() end
+        climbInput = 0
+        tween(knob, 0.25, { Position = UDim2.fromScale(0.5, 0.5) }, Enum.EasingStyle.Back)
     end)
-end
 
-local isOpen = false
-local function setOpen(open)
-    isOpen = open
-    if open then
-        MainFrame.Visible = true
-        MainScale.Scale = userScale * 0.85
-        tween(MainScale, 0.3, { Scale = userScale }, Enum.EasingStyle.Back)
-    else
-        tween(MainScale, 0.15, { Scale = userScale * 0.85 })
-        task.delay(0.15, function()
-            if not isOpen then MainFrame.Visible = false end
+    local function stat(x, title)
+        local cell = new("Frame", { Position = UDim2.fromOffset(x, 34), Size = UDim2.fromOffset(72, 36),
+            BorderSizePixel = 0 }, panel)
+        round(cell, 8)
+        shade(cell, Color3.fromRGB(24, 25, 29), Color3.fromRGB(15, 15, 18))
+        text(cell, title, 0, 3, 72, 10, 8, COLOR.dim)
+        return text(cell, "0", 0, 15, 72, 18, 15)
+    end
+    local alt, spd, dist = stat(69, "ALTURA"), stat(144, "VELOCIDADE"), stat(219, "DISTÂNCIA")
+
+    local modeButtons = {}
+    local function paintModes()
+        for i, g in ipairs(modeButtons) do
+            g.Color = ColorSequence.new(i == mode and ON_A or BTN_A, i == mode and ON_B or BTN_B)
+        end
+    end
+    for i, info in ipairs(MODES) do
+        local b, g = button(panel, info.name, 69 + (i - 1) * 75, 76, 72, 28)
+        modeButtons[i] = g
+        b.Activated:Connect(function()
+            mode = i
+            paintModes()
         end)
     end
-end
+    paintModes()
 
-makeDraggable(FloatButton, FloatButton, function() setOpen(not isOpen) end)
-makeDraggable(TitleBar, MainFrame)
-track(CloseBtn.MouseButton1Click:Connect(function() setOpen(false) end))
+    local go = button(panel, "IR ATÉ O DRONE", 69, 110, 222, 34)
+    go.Activated:Connect(function() goToDrone() end)
 
-local Grip = new("Frame", {
-    Size = UDim2.new(0, 132, 0, 24),
-    Position = UDim2.new(1, -139, 1, -27),
-    BorderSizePixel = 0,
-    Active = true,
-    ZIndex = 8,
-}, MainFrame)
-corner(Grip, 8)
-gradient(Grip, G.Button)
-local GripStroke = stroke(Grip, C.Shine, 1, 0.35)
-local GripLabel = label(Grip, "", UDim2.new(1, -30, 1, 0), UDim2.new(0, 8, 0, 0), 10, C.Text, Enum.Font.GothamBold)
-for _, l in ipairs({ { 9, 15 }, { 12, 10 }, { 15, 4 } }) do
-    new("Frame", {
-        AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.new(1, l[1] - 24, 0, l[1] + 1),
-        Size = UDim2.new(0, l[2], 0, 2),
-        Rotation = -45,
-        BackgroundColor3 = C.Shine,
-        BorderSizePixel = 0,
-    }, Grip)
-end
-label(MainFrame, "Segure o botão ao lado e arraste", UDim2.new(1, -156, 0, 24), UDim2.new(0, 11, 1, -27), 10, C.TextDim)
+    local grip = button(panel, "", W - 119, H - 27, 110, 20)
+    local gripText = text(grip, "", 8, 0, 76, 20, 10)
+    for _, l in ipairs({ { 97, 14 }, { 100, 9 }, { 103, 4 } }) do
+        new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(l[1], l[1] - 88),
+            Size = UDim2.fromOffset(l[2], 2), Rotation = -45, BackgroundColor3 = COLOR.silver,
+            BorderSizePixel = 0 }, grip)
+    end
+    local status = text(panel, "Arraste o botão ao lado", 11, H - 27, 160, 20, 9, COLOR.dim)
+    status.TextXAlignment = Enum.TextXAlignment.Left
 
-local function showSize()
-    GripLabel.Text = string.format("Tamanho %d%%", math.floor(userScale * 100 + 0.5))
-end
-showSize()
-
-local startScale = userScale
-onDrag(Grip, function()
-    startScale = userScale
-    tween(GripStroke, 0.15, { Transparency = 0, Thickness = 2 })
-end, function(d)
-    userScale = math.clamp(startScale + (d.X + d.Y) / (WIDTH + HEIGHT), 0.5, 1.3)
-    MainScale.Scale = userScale
+    local function showSize()
+        gripText.Text = ("Tamanho %d%%"):format(math.floor(scale.Scale * 100 + 0.5))
+    end
     showSize()
-end, function()
-    tween(GripStroke, 0.2, { Transparency = 0.35, Thickness = 1 })
-    if canFS then
-        ensureFolder()
-        pcall(writefile, SIZE_FILE, tostring(rnd(userScale, 2)))
-    end
-end)
 
--- gravar e reproduzir ----------------------------------------------------
-
-local recordedData = {}
-local isRecording = false
-local recordingConnection = nil
-local playbackConnection = nil
-local playingBusy = false
-local playToken = 0
-local antigravidade = nil
-local originalCollides = {}
-local animationCache = {}
-local activeTracks = {}
-local moveTrack = nil
-local savedWalkSpeed = nil
-
-local function getOrLoadTrack(animator, animationId)
-    local cached = animationCache[animationId]
-    if cached and cached.animator == animator then return cached.track end
-    local anim = Instance.new("Animation")
-    anim.AnimationId = animationId
-    local ok, trackObj = pcall(function() return animator:LoadAnimation(anim) end)
-    if ok and trackObj then
-        animationCache[animationId] = { animator = animator, track = trackObj }
-        return trackObj
-    end
-    return nil
-end
-
-local function useMoveTrack(trackObj)
-    if moveTrack == trackObj then return end
-    if moveTrack then pcall(function() moveTrack:Stop(0.2) end) end
-    moveTrack = trackObj
-    if trackObj then
-        pcall(function()
-            trackObj.Priority = Enum.AnimationPriority.Action
-            trackObj.Looped = true
-            trackObj:Play(0.2)
-        end)
-    end
-end
-
-local function restoreWalkSpeed()
-    if savedWalkSpeed then
-        local char = LocalPlayer.Character
-        local hum = char and char:FindFirstChild("Humanoid")
-        if hum then hum.WalkSpeed = savedWalkSpeed end
-        savedWalkSpeed = nil
-    end
-end
-
-local function stopPlayback()
-    playToken = playToken + 1
-    local wasWalking = playingBusy and not playbackConnection
-    if playbackConnection then
-        playbackConnection:Disconnect()
-        playbackConnection = nil
-    end
-    playingBusy = false
-    useMoveTrack(nil)
-    restoreWalkSpeed()
-
-    local char = LocalPlayer.Character
-    local hum = char and char:FindFirstChild("Humanoid")
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    if wasWalking and hum and hrp then hum:MoveTo(hrp.Position) end
-    if antigravidade then antigravidade:Destroy() antigravidade = nil end
-    if hum then hum.AutoRotate = true end
-    for _, t in pairs(activeTracks) do
-        pcall(function() t:Stop(0.1) end)
-    end
-    activeTracks = {}
-    for parte, status in pairs(originalCollides) do
-        if parte and parte.Parent then parte.CanCollide = status end
-    end
-    table.clear(originalCollides)
-    setTestLook("Testar", G.Button)
-    setPlayLook("Reproduzir", G.Main)
-end
-
-local function walkToStart(hum, hrp, animator, target, token)
-    local walk = getOrLoadTrack(animator, WALK_ID)
-    local function distance()
-        local d = target - hrp.Position
-        return Vector3.new(d.X, 0, d.Z).Magnitude
-    end
-    savedWalkSpeed = hum.WalkSpeed
-    local limit = os.clock() + distance() / 16 + 5
-
-    while token == playToken and distance() > 1.8 and os.clock() < limit do
-        hum.WalkSpeed = 16
-        hum:MoveTo(target)
-        useMoveTrack(walk)
-        RunService.Heartbeat:Wait()
-    end
-
-    if token == playToken then
-        useMoveTrack(nil)
-        restoreWalkSpeed()
-    end
-end
-
-local function toStateEnum(s)
-    if typeof(s) == "EnumItem" then return s end
-    if type(s) == "string" then
-        local ok, e = pcall(function() return Enum.HumanoidStateType[s] end)
-        if ok then return e end
-    end
-    return nil
-end
-
-local function playRoute(data)
-    if playingBusy then
-        stopPlayback()
-        stopTimer()
-        setStatus("Cancelado", "warn")
-        return
-    end
-    if #data == 0 then setStatus("Nada gravado", "warn") return end
-
-    local char = LocalPlayer.Character
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    local hum = char and char:FindFirstChild("Humanoid")
-    if not hrp or not hum then setStatus("Sem personagem", "warn") return end
-
-    playingBusy = true
-    playToken = playToken + 1
-    local token = playToken
-    setTestLook("Parar", G.Danger)
-    setPlayLook("Parar", G.Danger)
-
-    task.spawn(function()
-        setStatus("Indo para o início...", "play")
-        local animator = hum:FindFirstChildOfClass("Animator")
-        if not animator then animator = Instance.new("Animator", hum) end
-
-        walkToStart(hum, hrp, animator, CFrame.new(unpack(data[1].CF)).Position, token)
-        if token ~= playToken then return end
-
-        hum.AutoRotate = false
-        antigravidade = Instance.new("BodyForce", hrp)
-
-        local totalMass = 0
-        for _, parte in ipairs(char:GetChildren()) do
-            if parte:IsA("BasePart") then
-                originalCollides[parte] = parte.CanCollide
-                parte.CanCollide = false
-                totalMass = totalMass + parte:GetMass()
-            end
-        end
-        antigravidade.Force = Vector3.new(0, totalMass * workspace.Gravity, 0)
-
-        local pstartTime = os.clock()
-        local totalPoints = #data
-        local currentIndex = 1
-        local lastState = nil
-        activeTracks = {}
-
-        setStatus("Reproduzindo...", "play")
-        startTimer()
-
-        playbackConnection = RunService.Heartbeat:Connect(function()
-            local elapsedTime = os.clock() - pstartTime
-            while currentIndex < totalPoints and elapsedTime >= data[currentIndex + 1].Time do
-                currentIndex = currentIndex + 1
-            end
-            if currentIndex >= totalPoints then
-                stopPlayback()
-                stopTimer()
-                setStatus(string.format("Concluído em %.2fs", timerFrozen), "ok")
-                return
-            end
-
-            local p0 = data[currentIndex]
-            local p1 = data[currentIndex + 1]
-            local alpha = (p1.Time - p0.Time > 0)
-                and math.clamp((elapsedTime - p0.Time) / (p1.Time - p0.Time), 0, 1) or 1
-
-            hrp.CFrame = CFrame.new(unpack(p0.CF)):Lerp(CFrame.new(unpack(p1.CF)), alpha)
-
-            if p1.Velocity then
-                hrp.AssemblyLinearVelocity = Vector3.new(p1.Velocity[1], p1.Velocity[2], p1.Velocity[3])
-            end
-
-            if p0.State and p0.State ~= lastState then
-                lastState = p0.State
-                local st = toStateEnum(p0.State)
-                if st then pcall(function() hum:ChangeState(st) end) end
-            end
-
-            if p1.Animations then
-                local wanted = {}
-                for _, animData in ipairs(p1.Animations) do
-                    wanted[animData.Id] = true
-                    local t = activeTracks[animData.Id]
-                    if not t then
-                        t = getOrLoadTrack(animator, animData.Id)
-                        if t then
-                            pcall(function()
-                                t.Priority = Enum.AnimationPriority[animData.Priority] or Enum.AnimationPriority.Movement
-                                t.Looped = true
-                                t:Play(0.15)
-                            end)
-                            activeTracks[animData.Id] = t
-                        end
-                    end
-                    if t then pcall(function() t:AdjustSpeed(animData.Speed) end) end
-                end
-                for id, trackObj in pairs(activeTracks) do
-                    if not wanted[id] then
-                        pcall(function() trackObj:Stop(0.15) end)
-                        activeTracks[id] = nil
-                    end
-                end
-            end
-        end)
+    local startScale
+    drag(grip, function() startScale = scale.Scale end, function(delta)
+        scale.Scale = math.clamp(startScale + (delta.X + delta.Y) / (W + H), 0.5, 1.3)
+        showSize()
+    end, function()
+        if writefile then pcall(writefile, SIZE_FILE, tostring(scale.Scale)) end
     end)
-end
 
-local askName
-
-local function finishRecording()
-    isRecording = false
-    if recordingConnection then
-        recordingConnection:Disconnect()
-        recordingConnection = nil
-    end
-    stopTimer()
-    setRecordLook("Gravar", G.Main)
-    setStatus(string.format("%.2fs  |  %d pontos", timerFrozen, #recordedData), "ok")
-    if #recordedData > 0 and askName then askName() end
-end
-
-track(RecordBtn.MouseButton1Click:Connect(function()
-    if isRecording then finishRecording() return end
-    if playingBusy then stopPlayback() end
-
-    local char = LocalPlayer.Character
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    local hum = char and char:FindFirstChild("Humanoid")
-    if not hrp or not hum then setStatus("Sem personagem", "warn") return end
-
-    isRecording = true
-    local popup = ScreenGui:FindFirstChild("SavePopup")
-    if popup then popup.Visible = false end
-    recordedData = {}
-    local startTime = os.clock()
-    startTimer()
-    setRecordLook("Parar gravação", G.Danger)
-    setStatus("Gravando...", "rec")
-
-    recordingConnection = RunService.Heartbeat:Connect(function()
-        local cf = hrp.CFrame
-        local vel = hrp.AssemblyLinearVelocity
-        local anims = {}
-        local animator = hum:FindFirstChildOfClass("Animator")
-        if animator then
-            for _, trackObj in ipairs(animator:GetPlayingAnimationTracks()) do
-                if trackObj.Animation and trackObj.WeightCurrent > 0.01 then
-                    table.insert(anims, {
-                        Id = trackObj.Animation.AnimationId,
-                        Speed = trackObj.Speed,
-                        Weight = trackObj.WeightCurrent,
-                        Priority = trackObj.Priority.Name,
-                    })
-                end
-            end
-        end
-        table.insert(recordedData, {
-            Time = os.clock() - startTime,
-            CF = { cf:GetComponents() },
-            Velocity = { vel.X, vel.Y, vel.Z },
-            State = hum:GetState().Name,
-            Animations = anims,
-        })
+    local startPos
+    drag(header, function() startPos = panel.Position end, function(delta)
+        panel.Position = UDim2.fromOffset(startPos.X.Offset + delta.X, startPos.Y.Offset + delta.Y)
     end)
-end))
 
-track(TestBtn.MouseButton1Click:Connect(function()
-    if isRecording then setStatus("Pare a gravação antes", "warn") return end
-    playRoute(recordedData)
-end))
-
--- dropdown de rotas ------------------------------------------------------
-
-local selected = nil
-local dropOpen = false
-local confirmAt = 0
-
-local function sortedNames()
-    local names = {}
-    for n in pairs(savedRoutes) do table.insert(names, n) end
-    table.sort(names)
-    return names
-end
-
-local function refreshSelection()
-    local names = sortedNames()
-    if not savedRoutes[selected] then selected = names[1] end
-    CountLabel.Text = string.format("%d rota(s)%s", #names, canFS and " no aparelho" or " só nesta sessão")
-    setDropLook(selected or "Nenhuma rota salva", G.Panel)
-    local entry = savedRoutes[selected]
-    InfoLabel.Text = entry and string.format("%.2fs  |  %d pontos", entry.Duracao, entry.Pontos)
-        or "Grave e toque em Salvar"
-    confirmAt = 0
-    setDeleteLook("Apagar rota", G.Danger)
-end
-
-local function setDrop(open)
-    dropOpen = open
-    tween(Arrow, 0.25, { Rotation = open and 180 or 0 })
-    local names = sortedNames()
-
-    if not open then
-        tween(DropList, 0.18, { Size = UDim2.new(1, 0, 0, 0) })
-        task.delay(0.18, function()
-            if not dropOpen then
-                DropList.Visible = false
-                InfoLabel.Visible, PlayBtn.Visible, DeleteBtn.Visible = true, true, true
+    local token = 0
+    local function say(message, color)
+        token += 1
+        local mine = token
+        status.Text, status.TextColor3 = message, color or COLOR.dim
+        task.delay(3, function()
+            if mine == token then
+                status.Text, status.TextColor3 = "Arraste o botão ao lado", COLOR.dim
             end
         end)
-        return
     end
 
-    for _, child in ipairs(DropList:GetChildren()) do
-        if child:IsA("TextButton") then child:Destroy() end
-    end
-    for i, name in ipairs(names) do
-        local item = new("TextButton", {
-            Size = UDim2.new(1, -6, 0, 28),
-            Text = "",
-            BorderSizePixel = 0,
-            AutoButtonColor = true,
-            LayoutOrder = i,
-            ZIndex = 6,
-        }, DropList)
-        corner(item, 6)
-        gradient(item, name == selected and G.Main or G.Button)
-        label(item, name, UDim2.new(1, -16, 1, 0), UDim2.new(0, 8, 0, 0), 11)
-        item.MouseButton1Click:Connect(function()
-            selected = name
-            refreshSelection()
-            setDrop(false)
-        end)
-    end
-
-    local height = math.min(#names * 31, 104)
-    DropList.CanvasSize = UDim2.new(0, 0, 0, #names * 31)
-    InfoLabel.Visible, PlayBtn.Visible, DeleteBtn.Visible = false, false, false
-    DropList.Visible = true
-    tween(DropList, 0.25, { Size = UDim2.new(1, 0, 0, height) })
+    return { gui = gui, panel = panel, scale = scale, alt = alt, spd = spd, dist = dist, say = say }
 end
 
-track(DropBtn.MouseButton1Click:Connect(function()
-    if not dropOpen and #sortedNames() == 0 then
-        setStatus("Nenhuma rota salva", "warn")
-        return
+-- voo --------------------------------------------------------------------
+
+local function ignoreList(drone)
+    local list = { drone.model }
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p.Character then table.insert(list, p.Character) end
     end
-    setDrop(not dropOpen)
-end))
-
-track(PlayBtn.MouseButton1Click:Connect(function()
-    if isRecording then setStatus("Pare a gravação antes", "warn") return end
-    local entry = savedRoutes[selected]
-    if not entry and not playingBusy then setStatus("Nenhuma rota salva", "warn") return end
-    playRoute(entry and entry.Data or recordedData)
-end))
-
-track(DeleteBtn.MouseButton1Click:Connect(function()
-    local name, entry = selected, savedRoutes[selected]
-    if not entry then return end
-    if os.clock() - confirmAt < 2.5 then
-        deleteFromDisk(entry)
-        savedRoutes[name] = nil
-        setStatus("Apagada: " .. name, "warn")
-        refreshSelection()
-    else
-        local mine = os.clock()
-        confirmAt = mine
-        setDeleteLook("Toque de novo para apagar", G.Danger)
-        task.delay(2.5, function()
-            if confirmAt == mine then setDeleteLook("Apagar rota", G.Danger) end
-        end)
-    end
-end))
-
--- popup de salvar --------------------------------------------------------
-
-local RenamePopup = new("Frame", {
-    Name = "SavePopup",
-    Size = UDim2.new(0, 220, 0, 104),
-    AnchorPoint = Vector2.new(0.5, 0.5),
-    Position = UDim2.new(0.5, 0, 0.3, 0),
-    BorderSizePixel = 0,
-    Visible = false,
-    ZIndex = 10,
-    Active = true,
-}, ScreenGui)
-corner(RenamePopup, 12)
-gradient(RenamePopup, G.Window, 115)
-shimmerStroke(stroke(RenamePopup, C.White, 1.4))
-local PopupScale = new("UIScale", {}, RenamePopup)
-
-label(RenamePopup, "Nome da rota", UDim2.new(1, -20, 0, 20), UDim2.new(0, 10, 0, 8),
-    12, C.Text, Enum.Font.GothamBold)
-
-local RenameBox = new("TextBox", {
-    Size = UDim2.new(1, -20, 0, 28),
-    Position = UDim2.new(0, 10, 0, 32),
-    BackgroundColor3 = Color3.fromRGB(12, 12, 14),
-    BorderSizePixel = 0,
-    Font = Enum.Font.Gotham,
-    Text = "",
-    PlaceholderText = "rota_1",
-    PlaceholderColor3 = C.TextDim,
-    TextColor3 = C.Text,
-    TextSize = 12,
-    ClearTextOnFocus = false,
-}, RenamePopup)
-corner(RenameBox, 8)
-stroke(RenameBox, C.Line, 1)
-
-local RenameOK = makeButton(RenamePopup, "Salvar", G.Main,
-    UDim2.new(0.5, -14, 0, 28), UDim2.new(0, 10, 0, 67))
-local RenameCancel = makeButton(RenamePopup, "Cancelar", G.Button,
-    UDim2.new(0.5, -14, 0, 28), UDim2.new(0.5, 4, 0, 67))
-
-askName = function()
-    RenameBox.Text = "rota_" .. os.date("%H%M%S")
-    RenamePopup.Visible = true
-    PopupScale.Scale = 0.85
-    tween(PopupScale, 0.3, { Scale = 1 }, Enum.EasingStyle.Back)
+    return list
 end
 
-track(SaveBtn.MouseButton1Click:Connect(function()
-    if isRecording then setStatus("Pare a gravação antes", "warn") return end
-    if #recordedData == 0 then setStatus("Nada gravado", "warn") return end
-    askName()
-end))
+local function step(dt)
+    local f = flight
+    local drone, hum, root, camera = f.drone, f.hum, f.root, f.camera
+    local core = drone.core
+    local config = MODES[mode]
+    local now = os.clock()
 
-track(RenameCancel.MouseButton1Click:Connect(function()
-    RenamePopup.Visible = false
-end))
+    if camera.CameraSubject ~= core then camera.CameraSubject = core end
+    root.Anchored = true
 
-track(RenameOK.MouseButton1Click:Connect(function()
-    local name = RenameBox.Text
-    if name == "" then name = "rota_" .. os.date("%H%M%S") end
+    local keys = (keyUp and 1 or 0) - (keyDown and 1 or 0)
+    local climb = keys ~= 0 and keys or climbInput
+    local move = hum.MoveDirection
+    local target = Vector3.new(move.X * config.speed, climb * config.climb, move.Z * config.speed)
+    f.velocity = f.velocity:Lerp(target, 1 - math.exp(-(target.Magnitude > 0.05 and 4.5 or 3.2) * dt))
 
-    local baseName, counter = name, 2
-    local function fileFor(n) return FOLDER .. "/" .. safeName(n) .. ".drip" end
-    local function taken(n)
-        if savedRoutes[n] then return true end
-        if canFS then
-            local content = readText(fileFor(n))
-            if content and content ~= "" then return true end
+    local delta = f.velocity * dt
+    if delta.Magnitude > 1e-4 then
+        f.params.FilterDescendantsInstances = ignoreList(drone)
+        local hit = workspace:Spherecast(f.position, 1.9, delta, f.params)
+        if hit then
+            delta = delta.Unit * math.max(hit.Distance - 0.05, 0)
+            local into = f.velocity:Dot(hit.Normal)
+            if into < 0 then f.velocity -= hit.Normal * into end
         end
-        return false
-    end
-    while taken(name) do
-        name = baseName .. "_" .. counter
-        counter = counter + 1
+        f.position += delta
     end
 
-    local entry = {
-        Duracao = timerFrozen,
-        Pontos = #recordedData,
-        Data = recordedData,
-        File = fileFor(name),
+    local flat = Vector3.new(f.velocity.X, 0, f.velocity.Z)
+    if flat.Magnitude > 3 then
+        local wanted = math.atan2(-flat.X, -flat.Z)
+        local diff = (wanted - f.yaw + math.pi) % (2 * math.pi) - math.pi
+        f.yaw += diff * (1 - math.exp(-6 * dt))
+    end
+    local heading = CFrame.Angles(0, f.yaw, 0)
+    local localVel = heading:VectorToObjectSpace(f.velocity)
+    local smooth = 1 - math.exp(-8 * dt)
+    local tilt = math.rad(18)
+    f.pitch += (tilt * math.clamp(localVel.Z / config.speed, -1, 1) - f.pitch) * smooth
+    f.roll += (-tilt * math.clamp(localVel.X / config.speed, -1, 1) - f.roll) * smooth
+    local bob = math.sin(now * 2.2) * 0.05
+    core.CFrame = CFrame.new(f.position + Vector3.new(0, bob, 0)) * heading * CFrame.Angles(f.pitch, 0, f.roll)
+
+    local spinGoal = 40 + 14 * math.clamp(f.velocity.Magnitude / config.speed, 0, 1)
+    f.spin += (spinGoal - f.spin) * (1 - math.exp(-2.5 * dt))
+    f.angle = (f.angle + f.spin * dt) % (2 * math.pi)
+    for _, p in ipairs(drone.props) do
+        p.weld.C0 = p.base * CFrame.Angles(0, f.angle * p.dir, 0)
+        p.disc.Transparency = 1 - 0.14 * math.clamp(f.spin / 45, 0, 1)
+    end
+
+    local flash = (now % 1) < 0.12
+    for _, light in ipairs(drone.strobes) do light.Transparency = flash and 0 or 0.8 end
+
+    local close = (camera.CFrame.Position - core.Position).Magnitude < 2.2
+    for _, p in ipairs(drone.parts) do p.LocalTransparencyModifier = close and 1 or 0 end
+    drone.gui.Enabled = not close
+
+    if now - f.lastHud > 0.1 then
+        f.lastHud = now
+        ui.alt.Text = tostring(math.floor(f.position.Y - root.Position.Y + 0.5))
+        ui.spd.Text = tostring(math.floor(f.velocity.Magnitude + 0.5))
+        ui.dist.Text = tostring(math.floor((f.position - root.Position).Magnitude + 0.5))
+    end
+end
+
+local function land()
+    local f = flight
+    if not f then return end
+    flight = nil
+    RunService:UnbindFromRenderStep(STEP)
+    disconnectAll(flightCons)
+    climbInput, keyUp, keyDown = 0, false, false
+
+    pcall(function()
+        f.root.Anchored = f.saved.anchored
+        f.hum.WalkSpeed = f.saved.walk
+        f.hum.JumpPower = f.saved.jumpPower
+        f.hum.JumpHeight = f.saved.jumpHeight
+        f.hum.AutoRotate = f.saved.autoRotate
+        f.camera.CameraSubject = f.hum
+        f.camera.CameraType = f.saved.cameraType
+    end)
+    f.drone.model:Destroy()
+    ui.panel.Visible = false
+end
+
+local function takeOff()
+    if flight then return end
+    local character = player.Character
+    local hum = character and character:FindFirstChildOfClass("Humanoid")
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    if not (hum and root) or hum.Health <= 0 then return end
+
+    local camera = workspace.CurrentCamera
+    local drone = buildDrone()
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+
+    local look = root.CFrame.LookVector
+    flight = {
+        drone = drone, hum = hum, root = root, camera = camera, params = params,
+        position = root.Position + Vector3.new(0, 4, 0), velocity = Vector3.new(0, 8, 0),
+        yaw = math.atan2(-look.X, -look.Z), pitch = 0, roll = 0, spin = 0, angle = 0, lastHud = 0,
+        saved = {
+            walk = hum.WalkSpeed, jumpPower = hum.JumpPower, jumpHeight = hum.JumpHeight,
+            autoRotate = hum.AutoRotate, anchored = root.Anchored, cameraType = camera.CameraType,
+        },
     }
-    savedRoutes[name] = entry
-    selected = name
-    RenamePopup.Visible = false
-    if dropOpen then setDrop(false) end
-    refreshSelection()
 
-    if not canFS then
-        setStatus("Salva só nesta sessão", "warn")
-    elseif saveToDisk(name, entry) then
-        setStatus("Salva no arquivo: " .. name, "ok")
-    else
-        setStatus("Não salvou no arquivo", "warn")
+    hum.WalkSpeed, hum.JumpPower, hum.JumpHeight, hum.AutoRotate = 0, 0, 0, false
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.Anchored = true
+
+    drone.core.CFrame = CFrame.new(flight.position) * CFrame.Angles(0, flight.yaw, 0)
+    drone.model.Parent = workspace
+    camera.CameraType = Enum.CameraType.Custom
+    camera.CameraSubject = drone.core
+
+    table.insert(flightCons, hum.Died:Connect(land))
+    local function onKey(input, down)
+        local key = input.KeyCode
+        if key == Enum.KeyCode.E or key == Enum.KeyCode.Space then keyUp = down
+        elseif key == Enum.KeyCode.Q or key == Enum.KeyCode.LeftControl then keyDown = down end
     end
-end))
+    table.insert(flightCons, UIS.InputBegan:Connect(function(input, typing)
+        if not typing then onKey(input, true) end
+    end))
+    table.insert(flightCons, UIS.InputEnded:Connect(function(input) onKey(input, false) end))
 
--- respawn e limpeza ------------------------------------------------------
+    ui.panel.Visible = true
+    local final = ui.scale.Scale
+    ui.scale.Scale = final * 0.85
+    tween(ui.scale, 0.3, { Scale = final }, Enum.EasingStyle.Back)
 
-track(LocalPlayer.CharacterAdded:Connect(function(char)
-    if isRecording then finishRecording() end
-    stopPlayback()
-    stopTimer()
-    animationCache = {}
-    originalAnims = {}
-    applyGlobalAnims(char)
-end))
-
-env.AngelRecorderCleanup = function()
-    stopPlayback()
-    restoreGlobalAnims()
-    if recordingConnection then recordingConnection:Disconnect() end
-    if timerConnection then timerConnection:Disconnect() end
-    for _, c in ipairs(connections) do
-        pcall(function() c:Disconnect() end)
-    end
-    if ScreenGui then ScreenGui:Destroy() end
+    RunService:BindToRenderStep(STEP, Enum.RenderPriority.Camera.Value - 1, function(dt)
+        local ok, err = pcall(step, dt)
+        if not ok then
+            warn(err)
+            land()
+        end
+    end)
 end
 
--- inicio -----------------------------------------------------------------
+goToDrone = function()
+    local f = flight
+    if not f then return end
 
-if LocalPlayer.Character then applyGlobalAnims(LocalPlayer.Character) end
+    f.params.FilterDescendantsInstances = ignoreList(f.drone)
+    local ground = workspace:Raycast(f.position, Vector3.new(0, -3000, 0), f.params)
+    local target = f.position
+    if ground then
+        target = ground.Position + Vector3.new(0, f.hum.HipHeight + f.root.Size.Y / 2 + 0.5, 0)
+    end
 
-local loaded = loadAllFromDisk()
-refreshSelection()
-if loaded > 0 then
-    setStatus(loaded .. " rota(s) carregada(s)", "ok")
-elseif not canFS then
-    setStatus("Sem armazenamento", "warn")
-else
-    setStatus("Pronto", "idle")
+    f.root.CFrame = CFrame.new(target) * f.root.CFrame.Rotation
+    f.root.AssemblyLinearVelocity = Vector3.zero
+    ui.say("Teleportando...")
+
+    task.delay(1.5, function()
+        if flight ~= f then return end
+        if (f.root.Position - target).Magnitude < 8 then
+            ui.say("Você está no drone", COLOR.green)
+        else
+            ui.say("O jogo recusou o teleporte", COLOR.red)
+        end
+    end)
 end
+
+-- item -------------------------------------------------------------------
+
+local function removeOldTools(backpack)
+    for _, holder in ipairs({ backpack, player.Character }) do
+        for _, item in ipairs(holder:GetChildren()) do
+            if item:IsA("Tool") and item:GetAttribute(TAG) then item:Destroy() end
+        end
+    end
+end
+
+local function giveTool()
+    disconnectAll(toolCons)
+    local backpack = player:WaitForChild("Backpack", 5)
+    if not backpack then return end
+    removeOldTools(backpack)
+
+    tool = new("Tool", { Name = "Drone", RequiresHandle = false, CanBeDropped = false, ToolTip = "Drone | by Angel" }, nil)
+    tool:SetAttribute(TAG, true)
+
+    -- hotbar cheia: tira uma ferramenta, coloca o drone e devolve ela pra mochila
+    local others = {}
+    for _, item in ipairs(backpack:GetChildren()) do
+        if item:IsA("Tool") then table.insert(others, item) end
+    end
+    local moved = #others >= HOTBAR_SLOTS and others[HOTBAR_SLOTS]
+    if moved then moved.Parent = nil end
+    tool.Parent = backpack
+    if moved then moved.Parent = backpack end
+
+    table.insert(toolCons, tool.Equipped:Connect(takeOff))
+    table.insert(toolCons, tool.Unequipped:Connect(land))
+end
+
+local function destroy()
+    land()
+    disconnectAll(cons)
+    disconnectAll(toolCons)
+    if tool then tool:Destroy() end
+    if ui then ui.gui:Destroy() end
+    env.__DroneByAngel = nil
+end
+
+ui = buildUI()
+env.__DroneByAngel = { Destroy = destroy }
+
+table.insert(cons, player.CharacterRemoving:Connect(land))
+table.insert(cons, player.CharacterAdded:Connect(function()
+    task.wait(1.5)
+    giveTool()
+end))
+
+task.spawn(giveTool)
