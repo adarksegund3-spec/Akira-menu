@@ -1511,20 +1511,656 @@ do
 end
 
 ----------------------------------------------------------------------
--- COMBAT SLOT
--- Cole aqui, sem alterar, os seus blocos originais, nesta ordem:
---   ESP  ->  AIMBOT  ->  MOBILE HUD  ->  TAB: AIMBOT  ->  TAB: VISUALS
--- Nos dois blocos de aba, troque as linhas
---     local TabAim = Library:AddTab("Aimbot")
---     local TabVis = Library:AddTab("Visuals")
--- por
---     local TabAim, TabVis = TabCombat, TabCombat
--- e apague o bloco "do ... end" abaixo (o aviso de modulo nao carregado).
+-- COMBAT (aimbot, triggerbot, ESP, chams, hitbox, crosshair)
 ----------------------------------------------------------------------
 local TabCombat = Library:AddTab("Combat", "crosshair")
+
 do
-    local s = TabCombat:Section("Combat")
-    s:Paragraph({Text = "Combat module not loaded."})
+    ------------------------------------------------------------------
+    -- STATE
+    ------------------------------------------------------------------
+    local A = {
+        On = false, Mode = "Hold", Key = Enum.UserInputType.MouseButton2, Part = "Head",
+        Smooth = 6, Lead = 0, FOV = 140, ShowFOV = true, MaxDist = 1000,
+        Team = true, Vis = true, NoFF = true, Sticky = true, Snap = false, Btn = Mobile,
+        Held = false, Toggled = false, Locked = nil,
+    }
+    local T = {On = false, Delay = 40, Rate = 90, HeadOnly = false, Since = nil, Last = 0}
+    local E = {
+        On = false, Box = true, Name = true, Health = true, Dist = true, Tracer = false, TracerFrom = "Bottom",
+        Team = true, MaxDist = 1500, Size = 13, Color = Color3.fromRGB(255, 40, 66),
+        VisCheck = false, VisColor = Color3.fromRGB(60, 255, 120),
+        Chams = false, FillT = 0.6, OutT = 0, Shown = false,
+    }
+    local Hb = {On = false, Part = "HumanoidRootPart", Size = 8, Trans = 0.6, Team = true}
+    local X = {On = false, Size = 8, Gap = 4, Thick = 2, Dot = true, Color = Color3.new(1, 1, 1), Shown = false}
+
+    local PartNames = {"Head", "UpperTorso", "Torso", "LowerTorso", "HumanoidRootPart"}
+    local infoTgt, lastTgtText = nil, nil
+
+    ------------------------------------------------------------------
+    -- DRAWING HELPERS
+    ------------------------------------------------------------------
+    local Drawn = {}
+    local function NewDraw(class, props)
+        if not HasDrawing then return nil end
+        local ok, d = pcall(Drawing.new, class)
+        if not ok or not d then return nil end
+        for k, v in props do pcall(function() d[k] = v end) end
+        Drawn[d] = true
+        return d
+    end
+    local function Kill(d)
+        if not d then return end
+        Drawn[d] = nil
+        pcall(function() d:Remove() end)
+    end
+
+    ------------------------------------------------------------------
+    -- GAME HELPERS
+    ------------------------------------------------------------------
+    local function CharOf(p)
+        local c = p.Character
+        if not c then return end
+        local h = c:FindFirstChildOfClass("Humanoid")
+        local r = c:FindFirstChild("HumanoidRootPart")
+        if h and r and h.Health > 0 then return c, h, r end
+    end
+
+    local function IsEnemy(p, teamCheck)
+        if p == LP then return false end
+        if teamCheck and p.Team ~= nil and p.Team == LP.Team then return false end
+        return true
+    end
+
+    local function Torso(c)
+        return c:FindFirstChild("UpperTorso") or c:FindFirstChild("Torso") or c:FindFirstChild("HumanoidRootPart")
+    end
+
+    local function AimOrigin(cam)
+        if Mobile or UIS.MouseBehavior == Enum.MouseBehavior.LockCenter then
+            return cam.ViewportSize / 2
+        end
+        return UIS:GetMouseLocation()
+    end
+
+    local function PickPart(c, cam, origin)
+        if A.Part == "Head" then return c:FindFirstChild("Head") or Torso(c) end
+        if A.Part == "Torso" then return Torso(c) end
+        local best, bd
+        for _, n in PartNames do
+            local p = c:FindFirstChild(n)
+            if p then
+                local sp = cam:WorldToViewportPoint(p.Position)
+                if sp.Z > 0 then
+                    local d = (Vector2.new(sp.X, sp.Y) - origin).Magnitude
+                    if not bd or d < bd then best, bd = p, d end
+                end
+            end
+        end
+        return best
+    end
+
+    -- line of sight; ignores non-collidable / near-invisible parts
+    local function LineOfSight(cam, pos, char)
+        local ign = {LP.Character, cam}
+        local rp = RaycastParams.new()
+        rp.FilterType = Enum.RaycastFilterType.Exclude
+        local o = cam.CFrame.Position
+        for _ = 1, 5 do
+            rp.FilterDescendantsInstances = ign
+            local r = Workspace:Raycast(o, pos - o, rp)
+            if not r then return true end
+            local inst = r.Instance
+            if inst:IsDescendantOf(char) then return true end
+            if inst.CanCollide == false or inst.Transparency >= 0.95 then
+                ign[#ign + 1] = inst
+            else
+                return false
+            end
+        end
+        return false
+    end
+
+    local function OwnerOf(inst)
+        local m = inst
+        while m and m ~= Workspace do
+            if m:IsA("Model") and m:FindFirstChildOfClass("Humanoid") then
+                return Players:GetPlayerFromCharacter(m), m
+            end
+            m = m.Parent
+        end
+    end
+
+    ------------------------------------------------------------------
+    -- AIMBOT
+    ------------------------------------------------------------------
+    local function Candidate(p, cam, origin, fov)
+        if not IsEnemy(p, A.Team) then return end
+        local c = CharOf(p)
+        if not c then return end
+        if A.NoFF and c:FindFirstChildOfClass("ForceField") then return end
+        local part = PickPart(c, cam, origin)
+        if not part then return end
+        if (part.Position - cam.CFrame.Position).Magnitude > A.MaxDist then return end
+        local sp = cam:WorldToViewportPoint(part.Position)
+        if sp.Z <= 0 then return end
+        local sd = (Vector2.new(sp.X, sp.Y) - origin).Magnitude
+        if sd > fov then return end
+        if A.Vis and not LineOfSight(cam, part.Position, c) then return end
+        return part, sd
+    end
+
+    local function SelectTarget(cam, origin)
+        if A.Sticky and A.Locked then
+            local part = Candidate(A.Locked, cam, origin, A.FOV * 1.6)
+            if part then return A.Locked, part end
+        end
+        local bp, bpart, bd
+        for _, p in Players:GetPlayers() do
+            local part, sd = Candidate(p, cam, origin, A.FOV)
+            if part and (not bd or sd < bd) then bp, bpart, bd = p, part, sd end
+        end
+        return bp, bpart
+    end
+
+    local function AimActive()
+        if A.Mode == "Always" then return true end
+        if A.Mode == "Toggle" then return A.Toggled end
+        return A.Held
+    end
+
+    -- mobile hold button
+    local AimBtn = New("TextButton", {
+        Parent = Gui, Text = "AIM", Font = Enum.Font.GothamBlack, TextSize = 14, TextColor3 = Theme.Text,
+        AutoButtonColor = false, AnchorPoint = Vector2.new(.5, .5), Position = UDim2.new(1, -80, .55, 0),
+        Size = UDim2.fromOffset(58, 58), BackgroundColor3 = Theme.Row, BackgroundTransparency = 0.15,
+        Visible = false, ZIndex = 60, BorderSizePixel = 0,
+    }, {Round(), AccStroke(2, 0)})
+
+    local function RefreshBtn()
+        AimBtn.Visible = A.On and A.Btn and A.Mode ~= "Always"
+    end
+
+    local btnInput
+    AimBtn.InputBegan:Connect(function(i)
+        if not IsPress(i) then return end
+        btnInput = i
+        if A.Mode == "Toggle" then
+            A.Toggled = not A.Toggled
+            AimBtn.BackgroundColor3 = A.Toggled and Theme.Accent2 or Theme.Row
+        else
+            A.Held = true
+            AimBtn.BackgroundColor3 = Theme.Accent2
+        end
+    end)
+    Connect(UIS.InputEnded, function(i)
+        if i == btnInput then
+            btnInput = nil
+            if A.Mode ~= "Toggle" then
+                A.Held = false
+                AimBtn.BackgroundColor3 = Theme.Row
+            end
+        end
+    end)
+
+    Connect(UIS.InputBegan, function(i)
+        if Library.Listening or Library.IsOpen or not A.Key then return end
+        if Matches(i, A.Key) then
+            if A.Mode == "Toggle" then A.Toggled = not A.Toggled else A.Held = true end
+        end
+    end)
+    Connect(UIS.InputEnded, function(i)
+        if A.Key and Matches(i, A.Key) and A.Mode ~= "Toggle" then A.Held = false end
+    end)
+
+    local fovCircle = NewDraw("Circle", {Thickness = 1.5, NumSides = 64, Filled = false, Transparency = 1, Visible = false})
+    local snapLine = NewDraw("Line", {Thickness = 1.2, Transparency = 1, Visible = false})
+
+    RunService:BindToRenderStep("DripRivals_Aim", Enum.RenderPriority.Camera.Value + 1, function(dt)
+        local cam = Workspace.CurrentCamera
+        if not cam then return end
+        local origin = AimOrigin(cam)
+
+        if fovCircle then
+            fovCircle.Visible = A.On and A.ShowFOV
+            if fovCircle.Visible then
+                fovCircle.Position = origin
+                fovCircle.Radius = A.FOV
+                fovCircle.Color = Theme.Accent
+            end
+        end
+
+        local tgtText = "None"
+        local drawSnap = false
+        if A.On and AimActive() and not Library.IsOpen then
+            local p, part = SelectTarget(cam, origin)
+            A.Locked = p
+            if p and part then
+                local aimPos = part.Position + part.AssemblyLinearVelocity * (A.Lead / 1000)
+                local cf = cam.CFrame
+                local goal = CFrame.lookAt(cf.Position, aimPos)
+                local alpha = A.Smooth <= 1 and 1 or (1 - math.exp(-dt * 60 / A.Smooth))
+                cam.CFrame = cf:Lerp(goal, alpha)
+                tgtText = p.DisplayName
+                if snapLine and A.Snap then
+                    local sp = cam:WorldToViewportPoint(part.Position)
+                    if sp.Z > 0 then
+                        snapLine.From, snapLine.To = origin, Vector2.new(sp.X, sp.Y)
+                        snapLine.Color = Theme.Accent
+                        drawSnap = true
+                    end
+                end
+            end
+        else
+            A.Locked = nil
+        end
+        if snapLine then snapLine.Visible = drawSnap end
+        if infoTgt and tgtText ~= lastTgtText then
+            lastTgtText = tgtText
+            infoTgt:Set(tgtText)
+        end
+    end)
+    OnUnload(function()
+        pcall(RunService.UnbindFromRenderStep, RunService, "DripRivals_Aim")
+    end)
+
+    ------------------------------------------------------------------
+    -- TRIGGERBOT
+    ------------------------------------------------------------------
+    local VIM
+    pcall(function() VIM = svc("VirtualInputManager") end)
+    local trigParams = RaycastParams.new()
+    trigParams.FilterType = Enum.RaycastFilterType.Exclude
+
+    local function Click(origin)
+        if mouse1click then return pcall(mouse1click) end
+        if VIM then
+            return pcall(function()
+                VIM:SendMouseButtonEvent(origin.X, origin.Y, 0, true, game, 0)
+                VIM:SendMouseButtonEvent(origin.X, origin.Y, 0, false, game, 0)
+            end)
+        end
+        return false
+    end
+
+    Connect(RunService.Heartbeat, function()
+        if not T.On then T.Since = nil return end
+        local cam = Workspace.CurrentCamera
+        if not cam or Library.IsOpen or Library.Listening then T.Since = nil return end
+        local origin = AimOrigin(cam)
+        local ray = cam:ViewportPointToRay(origin.X, origin.Y)
+        trigParams.FilterDescendantsInstances = {LP.Character}
+        local hit = Workspace:Raycast(ray.Origin, ray.Direction * 3000, trigParams)
+        local ok = false
+        if hit then
+            local p, m = OwnerOf(hit.Instance)
+            if p and IsEnemy(p, A.Team) and not (A.NoFF and m:FindFirstChildOfClass("ForceField")) then
+                local hum = m:FindFirstChildOfClass("Humanoid")
+                ok = hum ~= nil and hum.Health > 0 and (not T.HeadOnly or hit.Instance.Name == "Head")
+            end
+        end
+        if not ok then T.Since = nil return end
+        local now = os.clock()
+        T.Since = T.Since or now
+        if now - T.Since >= T.Delay / 1000 and now - T.Last >= T.Rate / 1000 then
+            T.Last = now
+            if not Click(origin) then
+                T.On = false
+                local f = Library.Flags.Combat_Trig
+                if f then pcall(f.Set, false) end
+                Notify("Triggerbot", "No click function available in this executor.", 4)
+            end
+        end
+    end)
+
+    ------------------------------------------------------------------
+    -- ESP (Drawing) + CHAMS (Highlight)
+    ------------------------------------------------------------------
+    local ESPObjs, Highs = {}, {}
+
+    local function MakeESP(p)
+        local o = {
+            BoxO   = NewDraw("Square", {Thickness = 3, Filled = false, Color = Color3.new(0, 0, 0), Transparency = 0.7, Visible = false}),
+            Box    = NewDraw("Square", {Thickness = 1, Filled = false, Transparency = 1, Visible = false}),
+            Name   = NewDraw("Text", {Center = true, Outline = true, Size = 13, Color = Color3.new(1, 1, 1), Visible = false}),
+            Dist   = NewDraw("Text", {Center = true, Outline = true, Size = 12, Color = Color3.fromRGB(200, 200, 205), Visible = false}),
+            HpBg   = NewDraw("Square", {Filled = true, Color = Color3.new(0, 0, 0), Transparency = 0.6, Visible = false}),
+            Hp     = NewDraw("Square", {Filled = true, Transparency = 1, Visible = false}),
+            Tracer = NewDraw("Line", {Thickness = 1, Transparency = 1, Visible = false}),
+        }
+        ESPObjs[p] = o
+        return o
+    end
+
+    local function HideESP(o)
+        for _, d in o do d.Visible = false end
+    end
+
+    local function RemoveESP(p)
+        local o = ESPObjs[p]
+        if o then
+            for _, d in o do Kill(d) end
+            ESPObjs[p] = nil
+        end
+        local h = Highs[p]
+        if h then h:Destroy() Highs[p] = nil end
+    end
+    Connect(Players.PlayerRemoving, RemoveESP)
+
+    local function UpdateChams(p, c, show, col)
+        local h = Highs[p]
+        if show then
+            if not h or not h.Parent then
+                h = New("Highlight", {DepthMode = Enum.HighlightDepthMode.AlwaysOnTop, Parent = HLFolder})
+                Highs[p] = h
+            end
+            if h.Adornee ~= c then h.Adornee = c end
+            h.FillColor, h.OutlineColor = col, col
+            h.FillTransparency, h.OutlineTransparency = E.FillT, E.OutT
+        elseif h then
+            h:Destroy()
+            Highs[p] = nil
+        end
+    end
+
+    Connect(RunService.RenderStepped, function()
+        local cam = Workspace.CurrentCamera
+        if not cam then return end
+
+        -- ESP
+        if not E.On then
+            if E.Shown then
+                E.Shown = false
+                for _, o in ESPObjs do HideESP(o) end
+                for p, h in Highs do h:Destroy() Highs[p] = nil end
+            end
+        else
+            E.Shown = true
+            local camPos, vp = cam.CFrame.Position, cam.ViewportSize
+            for _, p in Players:GetPlayers() do
+                if p ~= LP then
+                    local c, hum, root = CharOf(p)
+                    local o = HasDrawing and (ESPObjs[p] or MakeESP(p)) or nil
+                    local show = c ~= nil and IsEnemy(p, E.Team)
+                    local dist = 0
+                    if show then
+                        dist = (root.Position - camPos).Magnitude
+                        if dist > E.MaxDist then show = false end
+                    end
+                    local col = E.Color
+                    if show and E.VisCheck and LineOfSight(cam, root.Position, c) then col = E.VisColor end
+
+                    UpdateChams(p, c, show and E.Chams, col)
+
+                    if o then
+                        local drew = false
+                        if show then
+                            local top = cam:WorldToViewportPoint(root.Position + Vector3.new(0, 3, 0))
+                            local bot = cam:WorldToViewportPoint(root.Position - Vector3.new(0, 3.5, 0))
+                            if top.Z > 0 and bot.Z > 0 then
+                                drew = true
+                                local h = math.abs(bot.Y - top.Y)
+                                local w = h * 0.58
+                                local x, y = top.X - w / 2, top.Y
+
+                                o.Box.Visible, o.BoxO.Visible = E.Box, E.Box
+                                if E.Box then
+                                    o.Box.Position, o.Box.Size, o.Box.Color = Vector2.new(x, y), Vector2.new(w, h), col
+                                    o.BoxO.Position, o.BoxO.Size = Vector2.new(x, y), Vector2.new(w, h)
+                                end
+
+                                o.Name.Visible = E.Name
+                                if E.Name then
+                                    o.Name.Text, o.Name.Size = p.DisplayName, E.Size
+                                    o.Name.Position = Vector2.new(top.X, y - E.Size - 3)
+                                end
+
+                                o.Dist.Visible = E.Dist
+                                if E.Dist then
+                                    o.Dist.Text, o.Dist.Size = math.floor(dist) .. "m", E.Size - 1
+                                    o.Dist.Position = Vector2.new(top.X, y + h + 2)
+                                end
+
+                                o.Hp.Visible, o.HpBg.Visible = E.Health, E.Health
+                                if E.Health then
+                                    local pct = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+                                    o.HpBg.Position, o.HpBg.Size = Vector2.new(x - 6, y - 1), Vector2.new(4, h + 2)
+                                    o.Hp.Position = Vector2.new(x - 5, y + h * (1 - pct))
+                                    o.Hp.Size = Vector2.new(2, h * pct)
+                                    o.Hp.Color = Color3.fromHSV(pct * 0.33, 1, 1)
+                                end
+
+                                o.Tracer.Visible = E.Tracer
+                                if E.Tracer then
+                                    local oy = E.TracerFrom == "Top" and 0 or (E.TracerFrom == "Center" and vp.Y / 2 or vp.Y)
+                                    o.Tracer.From, o.Tracer.To = Vector2.new(vp.X / 2, oy), Vector2.new(top.X, y + h)
+                                    o.Tracer.Color = col
+                                end
+                            end
+                        end
+                        if not drew then HideESP(o) end
+                    end
+                end
+            end
+        end
+
+        -- CROSSHAIR
+        if not HasDrawing then return end
+        if not X.On then
+            if X.Shown then
+                X.Shown = false
+                if X.Lines then
+                    for _, l in X.Lines do l.Visible = false end
+                    X.DotD.Visible = false
+                end
+            end
+            return
+        end
+        X.Shown = true
+        if not X.Lines then
+            X.Lines = {}
+            for i = 1, 4 do X.Lines[i] = NewDraw("Line", {Transparency = 1, Visible = false}) end
+            X.DotD = NewDraw("Circle", {Filled = true, NumSides = 16, Radius = 1.5, Transparency = 1, Visible = false})
+        end
+        local c = cam.ViewportSize / 2
+        local g, s = X.Gap, X.Size
+        local segs = {
+            {Vector2.new(c.X - g - s, c.Y), Vector2.new(c.X - g, c.Y)},
+            {Vector2.new(c.X + g, c.Y), Vector2.new(c.X + g + s, c.Y)},
+            {Vector2.new(c.X, c.Y - g - s), Vector2.new(c.X, c.Y - g)},
+            {Vector2.new(c.X, c.Y + g), Vector2.new(c.X, c.Y + g + s)},
+        }
+        for i, l in X.Lines do
+            l.From, l.To, l.Color, l.Thickness, l.Visible = segs[i][1], segs[i][2], X.Color, X.Thick, true
+        end
+        X.DotD.Position, X.DotD.Color, X.DotD.Visible = c, X.Color, X.Dot
+    end)
+
+    ------------------------------------------------------------------
+    -- HITBOX EXPANDER
+    ------------------------------------------------------------------
+    local Orig = {}
+    local function Restore(part)
+        local o = Orig[part]
+        if o and part.Parent then
+            part.Size, part.Transparency, part.CanCollide = o.S, o.T, o.C
+        end
+        Orig[part] = nil
+    end
+    local function RestoreAll()
+        for part in pairs(Orig) do Restore(part) end
+    end
+
+    Connect(RunService.Heartbeat, function()
+        if not Hb.On then
+            if next(Orig) then RestoreAll() end
+            return
+        end
+        for _, p in Players:GetPlayers() do
+            if p ~= LP then
+                local c = p.Character
+                local part = c and c:FindFirstChild(Hb.Part)
+                local hum = c and c:FindFirstChildOfClass("Humanoid")
+                if part and hum and hum.Health > 0 and IsEnemy(p, Hb.Team) then
+                    if not Orig[part] then
+                        Orig[part] = {S = part.Size, T = part.Transparency, C = part.CanCollide}
+                    end
+                    part.Size = Vector3.one * Hb.Size
+                    part.Transparency = Hb.Trans
+                    part.CanCollide = false
+                elseif part and Orig[part] then
+                    Restore(part)
+                end
+            end
+        end
+    end)
+
+    OnUnload(function()
+        RestoreAll()
+        for p in ESPObjs do RemoveESP(p) end
+        for p in Highs do RemoveESP(p) end
+        if X.Lines then
+            for _, l in X.Lines do Kill(l) end
+            Kill(X.DotD)
+        end
+        Kill(fovCircle)
+        Kill(snapLine)
+        for d in Drawn do Kill(d) end
+    end)
+
+    ------------------------------------------------------------------
+    -- UI
+    ------------------------------------------------------------------
+    local function ApplyFlags(t)
+        for flag, val in t do
+            local f = Library.Flags[flag]
+            if f then pcall(f.Set, val) end
+        end
+    end
+
+    if not HasDrawing then
+        local w = TabCombat:Section("Aviso")
+        w:Paragraph({Text = "Seu executor nao tem a biblioteca <b>Drawing</b>. FOV, boxes, textos, tracers e mira customizada ficam desativados; Chams e as demais funcoes continuam funcionando."})
+    end
+
+    local pr = TabCombat:Section("Presets")
+    pr:Button({Name = "Preset: Legit", Callback = function()
+        ApplyFlags({
+            Combat_Aim = true, Combat_AimMode = "Hold", Combat_AimPart = "Head",
+            Combat_Smooth = 14, Combat_FOV = 90, Combat_Lead = 0, Combat_Vis = true, Combat_Team = true,
+            Combat_Sticky = true, Combat_Trig = false, Combat_ESP = true, Combat_Box = true, Combat_Name = true,
+            Combat_Health = true, Combat_Hitbox = false,
+        })
+        Notify("Combat", "Preset Legit applied.", 2.5)
+    end})
+    pr:Button({Name = "Preset: Strong", Callback = function()
+        ApplyFlags({
+            Combat_Aim = true, Combat_AimMode = "Hold", Combat_AimPart = "Closest", Combat_Smooth = 3,
+            Combat_FOV = 220, Combat_Lead = 60, Combat_Vis = true, Combat_Team = true, Combat_Sticky = true,
+            Combat_Trig = true, Combat_ESP = true, Combat_Chams = true, Combat_Tracer = true,
+        })
+        Notify("Combat", "Preset Strong applied.", 2.5)
+    end})
+    pr:Button({Name = "Disable All Combat", Callback = function()
+        ApplyFlags({Combat_Aim = false, Combat_Trig = false, Combat_ESP = false, Combat_Chams = false,
+            Combat_Hitbox = false, Combat_Cross = false})
+        Notify("Combat", "All combat features are off.", 2.5)
+    end})
+
+    -- AIMBOT
+    local ab = TabCombat:Section("Aimbot")
+    ab:Toggle({Name = "Enable Aimbot", Flag = "Combat_Aim", Callback = function(v)
+        A.On = v
+        if not v then A.Held, A.Toggled, A.Locked = false, false, nil end
+        RefreshBtn()
+    end})
+    ab:Dropdown({Name = "Activation", Options = {"Hold", "Toggle", "Always"}, Default = "Hold", Flag = "Combat_AimMode", Callback = function(v)
+        A.Mode = v
+        A.Held, A.Toggled = false, false
+        AimBtn.BackgroundColor3 = Theme.Row
+        RefreshBtn()
+    end})
+    if not Mobile then
+        ab:Keybind({Name = "Aim Key", Default = A.Key, Flag = "Combat_AimKey", Callback = function(k) A.Key = k end})
+    end
+    ab:Toggle({Name = "On-Screen AIM Button", Default = Mobile, Flag = "Combat_AimBtn", Callback = function(v)
+        A.Btn = v
+        RefreshBtn()
+    end})
+    ab:Dropdown({Name = "Target Part", Options = {"Head", "Torso", "Closest"}, Default = "Head", Flag = "Combat_AimPart", Callback = function(v) A.Part = v end})
+    ab:Slider({Name = "Smoothness", Min = 1, Max = 30, Default = 6, Flag = "Combat_Smooth", Callback = function(v) A.Smooth = v end})
+    ab:Slider({Name = "Prediction (lead time)", Min = 0, Max = 300, Default = 0, Suffix = " ms", Flag = "Combat_Lead", Callback = function(v) A.Lead = v end})
+
+    local tg = TabCombat:Section("Targeting")
+    tg:Slider({Name = "FOV Radius", Min = 20, Max = 600, Default = 140, Suffix = " px", Flag = "Combat_FOV", Callback = function(v) A.FOV = v end})
+    tg:Toggle({Name = "Show FOV Circle", Default = true, Flag = "Combat_ShowFOV", Callback = function(v) A.ShowFOV = v end})
+    tg:Slider({Name = "Max Distance", Min = 50, Max = 2000, Default = 1000, Increment = 10, Suffix = " st", Flag = "Combat_MaxDist", Callback = function(v) A.MaxDist = v end})
+    tg:Toggle({Name = "Team Check", Default = true, Flag = "Combat_Team", Callback = function(v) A.Team = v end})
+    tg:Toggle({Name = "Visibility Check", Default = true, Flag = "Combat_Vis", Callback = function(v) A.Vis = v end})
+    tg:Toggle({Name = "Ignore ForceField", Default = true, Flag = "Combat_NoFF", Callback = function(v) A.NoFF = v end})
+    tg:Toggle({Name = "Sticky Target", Default = true, Flag = "Combat_Sticky", Callback = function(v) A.Sticky = v end})
+    tg:Toggle({Name = "Snapline to Target", Flag = "Combat_Snap", Callback = function(v) A.Snap = v end})
+    infoTgt = tg:Info({Name = "Current Target", Value = "None"})
+
+    -- TRIGGERBOT
+    local tb = TabCombat:Section("Triggerbot")
+    tb:Toggle({Name = "Enable Triggerbot", Flag = "Combat_Trig", Callback = function(v)
+        T.On = v
+        T.Since = nil
+        if v and not mouse1click and not VIM then
+            Notify("Triggerbot", "No click function found; it may not fire.", 4)
+        end
+    end})
+    tb:Slider({Name = "Reaction Delay", Min = 0, Max = 300, Default = 40, Suffix = " ms", Flag = "Combat_TrigDelay", Callback = function(v) T.Delay = v end})
+    tb:Slider({Name = "Fire Interval", Min = 30, Max = 500, Default = 90, Suffix = " ms", Flag = "Combat_TrigRate", Callback = function(v) T.Rate = v end})
+    tb:Toggle({Name = "Head Only", Flag = "Combat_TrigHead", Callback = function(v) T.HeadOnly = v end})
+
+    -- ESP
+    local es = TabCombat:Section("ESP")
+    es:Toggle({Name = "Enable ESP", Flag = "Combat_ESP", Callback = function(v) E.On = v end})
+    es:Toggle({Name = "Boxes", Default = true, Flag = "Combat_Box", Callback = function(v) E.Box = v end})
+    es:Toggle({Name = "Names", Default = true, Flag = "Combat_Name", Callback = function(v) E.Name = v end})
+    es:Toggle({Name = "Health Bar", Default = true, Flag = "Combat_Health", Callback = function(v) E.Health = v end})
+    es:Toggle({Name = "Distance", Default = true, Flag = "Combat_Dist", Callback = function(v) E.Dist = v end})
+    es:Toggle({Name = "Tracers", Flag = "Combat_Tracer", Callback = function(v) E.Tracer = v end})
+    es:Dropdown({Name = "Tracer Origin", Options = {"Bottom", "Center", "Top"}, Default = "Bottom", Flag = "Combat_TracerFrom", Callback = function(v) E.TracerFrom = v end})
+    es:Toggle({Name = "Team Check", Default = true, Flag = "Combat_ESPTeam", Callback = function(v) E.Team = v end})
+    es:Slider({Name = "Max Distance", Min = 100, Max = 3000, Default = 1500, Increment = 50, Suffix = " st", Flag = "Combat_ESPDist", Callback = function(v) E.MaxDist = v end})
+    es:Slider({Name = "Text Size", Min = 10, Max = 20, Default = 13, Flag = "Combat_ESPSize", Callback = function(v) E.Size = v end})
+    es:ColorPicker({Name = "ESP Color", Default = E.Color, Flag = "Combat_ESPColor", Callback = function(c) E.Color = c end})
+    es:Toggle({Name = "Color by Visibility", Flag = "Combat_ESPVis", Callback = function(v) E.VisCheck = v end})
+    es:ColorPicker({Name = "Visible Color", Default = E.VisColor, Flag = "Combat_ESPVisColor", Callback = function(c) E.VisColor = c end})
+
+    -- CHAMS
+    local ch = TabCombat:Section("Chams")
+    ch:Toggle({Name = "Enable Chams (needs ESP on)", Flag = "Combat_Chams", Callback = function(v) E.Chams = v end})
+    ch:Slider({Name = "Fill Transparency", Min = 0, Max = 1, Increment = 0.05, Default = 0.6, Flag = "Combat_ChamsFill", Callback = function(v) E.FillT = v end})
+    ch:Slider({Name = "Outline Transparency", Min = 0, Max = 1, Increment = 0.05, Default = 0, Flag = "Combat_ChamsOut", Callback = function(v) E.OutT = v end})
+
+    -- HITBOX
+    local hx = TabCombat:Section("Hitbox")
+    hx:Paragraph({Text = "Aumenta localmente a parte escolhida dos inimigos. O efeito depende de como o jogo valida os tiros no servidor."})
+    hx:Toggle({Name = "Hitbox Expander", Flag = "Combat_Hitbox", Callback = function(v)
+        Hb.On = v
+        if not v then RestoreAll() end
+    end})
+    hx:Dropdown({Name = "Part", Options = {"HumanoidRootPart", "Head"}, Default = "HumanoidRootPart", Flag = "Combat_HitboxPart", Callback = function(v)
+        RestoreAll()
+        Hb.Part = v
+    end})
+    hx:Slider({Name = "Size", Min = 2, Max = 25, Default = 8, Flag = "Combat_HitboxSize", Callback = function(v) Hb.Size = v end})
+    hx:Slider({Name = "Transparency", Min = 0, Max = 1, Increment = 0.05, Default = 0.6, Flag = "Combat_HitboxTrans", Callback = function(v) Hb.Trans = v end})
+    hx:Toggle({Name = "Team Check", Default = true, Flag = "Combat_HitboxTeam", Callback = function(v) Hb.Team = v end})
+
+    -- CROSSHAIR
+    local cr = TabCombat:Section("Crosshair")
+    cr:Toggle({Name = "Custom Crosshair", Flag = "Combat_Cross", Callback = function(v) X.On = v end})
+    cr:Slider({Name = "Size", Min = 3, Max = 30, Default = 8, Flag = "Combat_CrossSize", Callback = function(v) X.Size = v end})
+    cr:Slider({Name = "Gap", Min = 0, Max = 20, Default = 4, Flag = "Combat_CrossGap", Callback = function(v) X.Gap = v end})
+    cr:Slider({Name = "Thickness", Min = 1, Max = 5, Default = 2, Flag = "Combat_CrossThick", Callback = function(v) X.Thick = v end})
+    cr:Toggle({Name = "Center Dot", Default = true, Flag = "Combat_CrossDot", Callback = function(v) X.Dot = v end})
+    cr:ColorPicker({Name = "Color", Default = X.Color, Flag = "Combat_CrossColor", Callback = function(c) X.Color = c end})
 end
 
 ----------------------------------------------------------------------
