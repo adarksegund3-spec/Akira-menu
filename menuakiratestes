@@ -2252,4 +2252,231 @@ do
         end
         X.Shown = true
         if not X.Lines then
-            X
+            X.Lines = {}
+            for i = 1, 4 do X.Lines[i] = NewDraw("Line", {Transparency = 1, Visible = false}) end
+            X.DotD = NewDraw("Circle", {Filled = true, NumSides = 16, Radius = 1.5, Transparency = 1, Visible = false})
+        end
+        local c = cam.ViewportSize / 2
+        local g, s = X.Gap, X.Size
+        local segs = {
+            {Vector2.new(c.X - g - s, c.Y), Vector2.new(c.X - g, c.Y)},
+            {Vector2.new(c.X + g, c.Y), Vector2.new(c.X + g + s, c.Y)},
+            {Vector2.new(c.X, c.Y - g - s), Vector2.new(c.X, c.Y - g)},
+            {Vector2.new(c.X, c.Y + g), Vector2.new(c.X, c.Y + g + s)},
+        }
+        for i, l in X.Lines do
+            l.From, l.To, l.Color, l.Thickness, l.Visible = segs[i][1], segs[i][2], X.Color, X.Thick, true
+        end
+        X.DotD.Position, X.DotD.Color, X.DotD.Visible = c, X.Color, X.Dot
+    end)
+
+    OnUnload(function()
+        for p in ESPObjs do RemoveESP(p) end
+        for p in Highs do RemoveESP(p) end
+        if X.Lines then
+            for _, l in X.Lines do Kill(l) end
+            Kill(X.DotD)
+        end
+    end)
+
+    ------------------------------------------------------------------
+    -- UI
+    ------------------------------------------------------------------
+    if not HasDrawing then
+        local w = TabESP:Section("Aviso")
+        w:Paragraph({Text = "Seu executor nao tem a biblioteca <b>Drawing</b>. Caixas, textos, tracers, skeleton, setas e mira customizada ficam desativados; somente <b>Chams</b> funciona."})
+    end
+
+    local gn = TabESP:Section("General")
+    gn:Toggle({Name = "Enable ESP", Flag = "ESP_On", Callback = function(v) E.On = v end})
+    gn:Toggle({Name = "Team Check", Default = true, Flag = "ESP_Team", Callback = function(v) E.Team = v end})
+    gn:Slider({Name = "Max Distance", Min = 100, Max = 3000, Default = 2000, Increment = 50, Suffix = " st", Flag = "ESP_Dist", Callback = function(v) E.MaxDist = v end})
+    gn:Slider({Name = "Text Size", Min = 10, Max = 20, Default = 13, Flag = "ESP_TextSize", Callback = function(v) E.Size = v end})
+    gn:Dropdown({Name = "Name Source", Options = {"Display", "Username"}, Default = "Display", Flag = "ESP_NameMode", Callback = function(v) E.NameMode = v end})
+
+    local bx = TabESP:Section("Boxes")
+    bx:Toggle({Name = "Boxes", Default = true, Flag = "ESP_Box", Callback = function(v) E.Box = v end})
+    bx:Dropdown({Name = "Box Style", Options = {"Corner", "Full"}, Default = "Corner", Flag = "ESP_BoxStyle", Callback = function(v) E.BoxStyle = v end})
+    bx:Toggle({Name = "Filled Box", Flag = "ESP_Fill", Callback = function(v) E.Fill = v end})
+    bx:Slider({Name = "Fill Opacity", Min = 0, Max = 100, Default = 15, Suffix = " %", Flag = "ESP_FillOp", Callback = function(v) E.FillOp = v end})
+
+    local inf = TabESP:Section("Information")
+    inf:Toggle({Name = "Names", Default = true, Flag = "ESP_Name", Callback = function(v) E.Name = v end})
+    inf:Toggle({Name = "Distance", Default = true, Flag = "ESP_DistText", Callback = function(v) E.Dist = v end})
+    inf:Toggle({Name = "Health Bar", Default = true, Flag = "ESP_Health", Callback = function(v) E.Health = v end})
+    inf:Toggle({Name = "Health Number", Flag = "ESP_HealthText", Callback = function(v) E.HealthText = v end})
+
+    local mk = TabESP:Section("Lines & Markers")
+    mk:Toggle({Name = "Skeleton", Flag = "ESP_Skeleton", Callback = function(v) E.Skeleton = v end})
+    mk:Toggle({Name = "Head Dot", Flag = "ESP_HeadDot", Callback = function(v) E.HeadDot = v end})
+    mk:Toggle({Name = "Tracers", Flag = "ESP_Tracer", Callback = function(v) E.Tracer = v end})
+    mk:Dropdown({Name = "Tracer Origin", Options = {"Bottom", "Center", "Top"}, Default = "Bottom", Flag = "ESP_TracerFrom", Callback = function(v) E.TracerFrom = v end})
+    mk:Toggle({Name = "Off-Screen Arrows", Flag = "ESP_Arrows", Callback = function(v) E.Arrows = v end})
+    mk:Slider({Name = "Arrow Radius", Min = 80, Max = 400, Default = 220, Suffix = " px", Flag = "ESP_ArrowRadius", Callback = function(v) E.ArrowRadius = v end})
+    mk:Slider({Name = "Arrow Size", Min = 8, Max = 30, Default = 14, Flag = "ESP_ArrowSize", Callback = function(v) E.ArrowSize = v end})
+
+    local cl = TabESP:Section("Colors")
+    cl:ColorPicker({Name = "ESP Color", Default = E.Color, Flag = "ESP_Color", Callback = function(c) E.Color = c end})
+    cl:Toggle({Name = "Color by Visibility", Flag = "ESP_VisCheck", Callback = function(v) E.VisCheck = v end})
+    cl:ColorPicker({Name = "Visible Color", Default = E.VisColor, Flag = "ESP_VisColor", Callback = function(c) E.VisColor = c end})
+
+    local ch = TabESP:Section("Chams")
+    ch:Toggle({Name = "Enable Chams", Flag = "ESP_Chams", Callback = function(v) E.Chams = v end})
+    ch:Toggle({Name = "Visible Through Walls", Default = true, Flag = "ESP_ChamsWalls", Callback = function(v) E.ChamsWalls = v end})
+    ch:ColorPicker({Name = "Fill Color", Default = E.ChamsFill, Flag = "ESP_ChamsFill", Callback = function(c) E.ChamsFill = c end})
+    ch:Slider({Name = "Fill Opacity", Min = 0, Max = 100, Default = 40, Suffix = " %", Flag = "ESP_ChamsFillOp", Callback = function(v) E.ChamsFillOp = v end})
+    ch:ColorPicker({Name = "Outline Color", Default = E.ChamsOutline, Flag = "ESP_ChamsOutline", Callback = function(c) E.ChamsOutline = c end})
+    ch:Slider({Name = "Outline Opacity", Min = 0, Max = 100, Default = 100, Suffix = " %", Flag = "ESP_ChamsOutOp", Callback = function(v) E.ChamsOutOp = v end})
+
+    local cr = TabESP:Section("Crosshair")
+    cr:Toggle({Name = "Custom Crosshair", Flag = "ESP_Cross", Callback = function(v) X.On = v end})
+    cr:Slider({Name = "Size", Min = 3, Max = 30, Default = 8, Flag = "ESP_CrossSize", Callback = function(v) X.Size = v end})
+    cr:Slider({Name = "Gap", Min = 0, Max = 20, Default = 4, Flag = "ESP_CrossGap", Callback = function(v) X.Gap = v end})
+    cr:Slider({Name = "Thickness", Min = 1, Max = 5, Default = 2, Flag = "ESP_CrossThick", Callback = function(v) X.Thick = v end})
+    cr:Toggle({Name = "Center Dot", Default = true, Flag = "ESP_CrossDot", Callback = function(v) X.Dot = v end})
+    cr:ColorPicker({Name = "Color", Default = X.Color, Flag = "ESP_CrossColor", Callback = function(c) X.Color = c end})
+end
+
+----------------------------------------------------------------------
+-- TAB: MOVEMENT
+----------------------------------------------------------------------
+local TabMove = Library:AddTab("Movement", "move")
+
+do
+    local sp = TabMove:Section("Speed")
+    sp:Toggle({Name = "Speed Hack", Flag = "Move_Speed", Callback = function(v)
+        local h = Hum()
+        if v then
+            if h and h.WalkSpeed ~= Move.Speed.Value then Original.Walk = h.WalkSpeed end
+        else
+            RestoreSpeed()
+        end
+        Move.Speed.On = v
+    end})
+    sp:Dropdown({Name = "Mode", Options = {"WalkSpeed", "CFrame"}, Default = "WalkSpeed", Flag = "Move_SpeedMode", Callback = function(v)
+        if Move.Speed.On then RestoreSpeed() end
+        Move.Speed.Mode = v
+    end})
+    sp:Slider({Name = "Speed", Min = 16, Max = 250, Default = 32, Flag = "Move_SpeedValue", Callback = function(v) Move.Speed.Value = v end})
+
+    local jp = TabMove:Section("Jump")
+    jp:Toggle({Name = "Jump Power", Flag = "Move_Jump", Callback = function(v)
+        local h = Hum()
+        if v then
+            if h then Original.JumpPower, Original.UseJumpPower = h.JumpPower, h.UseJumpPower end
+        else
+            RestoreJump()
+        end
+        Move.Jump.On = v
+    end})
+    jp:Slider({Name = "Power", Min = 50, Max = 350, Default = 100, Flag = "Move_JumpValue", Callback = function(v) Move.Jump.Value = v end})
+    jp:Toggle({Name = "Infinite Jump", Flag = "Move_InfJump", Callback = function(v) Move.InfJump = v end})
+    jp:Toggle({Name = "Auto Bunny Hop  (hold Space)", Flag = "Move_Bhop", Callback = function(v) Move.Bhop = v end})
+
+    local fl = TabMove:Section("Flight")
+    local flyToggle
+    flyToggle = fl:Toggle({Name = "Fly", Flag = "Move_Fly", Callback = function(v)
+        Move.Fly.On = v
+        if v then StartFly() else StopFly() end
+        UpdateHud()
+    end})
+    fl:Slider({Name = "Fly Speed", Min = 10, Max = 300, Default = 60, Flag = "Move_FlySpeed", Callback = function(v) Move.Fly.Speed = v end})
+    if not Mobile then
+        fl:Keybind({Name = "Fly Key", Default = Config.FlyKey, Flag = "Move_FlyKey", Callback = function(k) Config.FlyKey = k end})
+    end
+    Connect(UIS.InputBegan, function(i, gp)
+        if gp or Library.Listening then return end
+        if Matches(i, Config.FlyKey) then flyToggle:Set(not flyToggle:Get()) end
+    end)
+
+    local ph = TabMove:Section("Physics")
+    ph:Toggle({Name = "Noclip", Flag = "Move_Noclip", Callback = function(v) Move.Noclip = v end})
+    ph:Toggle({Name = "Custom Gravity", Flag = "Move_Gravity", Callback = function(v)
+        Move.Gravity.On = v
+        if not v then Workspace.Gravity = Original.Gravity end
+    end})
+    ph:Slider({Name = "Gravity", Min = 0, Max = 196, Default = 80, Flag = "Move_GravityValue", Callback = function(v) Move.Gravity.Value = v end})
+
+    local tp = TabMove:Section("Teleport")
+    tp:Toggle({Name = Mobile and "Tap Teleport" or "Click Teleport  (Ctrl + Click)", Flag = "Move_ClickTP", Callback = function(v) Move.ClickTP = v end})
+    tp:Button({Name = "Save Position", Callback = function()
+        local r = Root()
+        if r then
+            Move.Saved = r.CFrame
+            Notify("Teleport", "Position saved.", 2.5)
+        end
+    end})
+    tp:Button({Name = "Teleport to Saved", Callback = function()
+        local r = Root()
+        if r and Move.Saved then
+            r.CFrame = Move.Saved
+        else
+            Notify("Teleport", "No saved position yet.", 2.5)
+        end
+    end})
+
+    local ut = TabMove:Section("Utility")
+    ut:Toggle({Name = "Anti-AFK", Flag = "Move_AntiAFK", Callback = function(v) Move.AntiAFK = v end})
+    ut:Button({Name = "Reset Movement Toggles", Callback = function()
+        for flag, f in Library.Flags do
+            if flag:sub(1, 5) == "Move_" and type(f.Get()) == "boolean" then pcall(f.Set, false) end
+        end
+        Notify("Movement", "All movement toggles are off.", 2.5)
+    end})
+    ut:Button({Name = "Reset Character", Callback = function()
+        local h = Hum()
+        if h then h.Health = 0 end
+    end})
+end
+
+----------------------------------------------------------------------
+-- TAB: SETTINGS
+----------------------------------------------------------------------
+local TabSet = Library:AddTab("Settings", "gear")
+
+do
+    local ui = TabSet:Section("Interface")
+    ui:Dropdown({Name = "Theme", Options = {"Crimson", "Violet", "Ocean", "Emerald", "Amber"}, Default = "Crimson", Flag = "UI_Theme",
+        Callback = function(v) SetAccent(Presets[v]) end})
+    ui:Slider({Name = "UI Scale", Min = 0.7, Max = 1.2, Increment = 0.05, Default = 1, Flag = "UI_Scale", Callback = function(v)
+        UserScale = v
+        Layout()
+    end})
+    if not Mobile then
+        ui:Keybind({Name = "Menu Key", Default = Config.MenuKey, Flag = "UI_MenuKey", Callback = function(k) Config.MenuKey = k end})
+    end
+    ui:Toggle({Name = "Shimmer Effects", Default = true, Flag = "UI_Shimmer", Callback = function(v) Library.Shimmer = v end})
+    ui:Toggle({Name = "Show Logo", Default = true, Flag = "UI_Logo", Callback = function(v) UI.Logo.Visible = v end})
+    ui:Toggle({Name = "On-Screen Buttons", Default = Mobile, Flag = "UI_Hud", Callback = function(v)
+        Hud.Enabled = v
+        UpdateHud()
+    end})
+
+    local cfg = TabSet:Section("Configs")
+    local slot = "Slot 1"
+    cfg:Dropdown({Name = "Slot", Options = {"Slot 1", "Slot 2", "Slot 3"}, Default = "Slot 1", Callback = function(v) slot = v end})
+    cfg:Button({Name = "Save Config", Callback = function() Library:SaveConfig(slot) end})
+    cfg:Button({Name = "Load Config", Callback = function() Library:LoadConfig(slot) end})
+
+    local dg = TabSet:Section("Danger Zone")
+    dg:Button({Name = "Unload Drip rivals", Callback = function() Library.Unload() end})
+end
+
+----------------------------------------------------------------------
+-- UNLOAD + BOOT
+----------------------------------------------------------------------
+function Library.Unload()
+    for _, c in Connections do pcall(function() c:Disconnect() end) end
+    for _, f in Cleanups do pcall(f) end
+    pcall(function() Gui:Destroy() end)
+    env.DripRivals = nil
+end
+env.DripRivals = Library
+
+Layout()
+SelectTab(Tabs[1], true)
+UpdateHud()
+
+task.delay(0.4, function()
+    Notify(Config.Name, Mobile and "Loaded. Tap the logo to open." or ("Loaded. Click the logo or press " .. KeyText(Config.MenuKey) .. "."), 5)
+end)
