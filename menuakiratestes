@@ -1598,7 +1598,7 @@ end
 ----------------------------------------------------------------------
 local TabCombat = Library:AddTab("Combat", "crosshair")
 
-do
+local okCombat, errCombat = pcall(function()
     local NewDraw, Kill, CharOf, IsEnemy = Kit.NewDraw, Kit.Kill, Kit.CharOf, Kit.IsEnemy
     local Torso, LineOfSight, OwnerOf, AimOrigin = Kit.Torso, Kit.LineOfSight, Kit.OwnerOf, Kit.AimOrigin
 
@@ -1676,7 +1676,8 @@ do
     local fovCircle = NewDraw("Circle", {Thickness = 1.5, NumSides = 64, Filled = false, Transparency = 1, Visible = false})
     local snapLine = NewDraw("Line", {Thickness = 1.2, Transparency = 1, Visible = false})
 
-    RunService:BindToRenderStep("DripRivals_Aim", Enum.RenderPriority.Camera.Value + 1, function(dt)
+    local AimStep = "DripAim_" .. HttpService:GenerateGUID(false)
+    local function AimUpdate(dt)
         local cam = Workspace.CurrentCamera
         if not cam then return end
         local origin = AimOrigin(cam)
@@ -1725,9 +1726,13 @@ do
             lastTgtText = tgtText
             infoTgt:Set(tgtText)
         end
+    end
+    local bound = pcall(function()
+        RunService:BindToRenderStep(AimStep, Enum.RenderPriority.Camera.Value + 1, AimUpdate)
     end)
+    if not bound then Connect(RunService.RenderStepped, AimUpdate) end
     OnUnload(function()
-        pcall(RunService.UnbindFromRenderStep, RunService, "DripRivals_Aim")
+        if bound then pcall(function() RunService:UnbindFromRenderStep(AimStep) end) end
         Kill(fovCircle)
         Kill(snapLine)
     end)
@@ -1943,6 +1948,9 @@ do
         dCh:Set(chars .. " / " .. total)
         dTm:Set(LP.Team ~= nil and "Yes" or "No (FFA)")
     end})
+end)
+if not okCombat then
+    TabCombat:Section("Module Error"):Paragraph({Text = "Combat module failed: " .. tostring(errCombat):gsub("<", "&lt;")})
 end
 
 ----------------------------------------------------------------------
@@ -1950,7 +1958,7 @@ end
 ----------------------------------------------------------------------
 local TabESP = Library:AddTab("ESP", "esp")
 
-do
+local okESP, errESP = pcall(function()
     local NewDraw, Kill, CharOf, IsEnemy = Kit.NewDraw, Kit.Kill, Kit.CharOf, Kit.IsEnemy
     local LineOfSight = Kit.LineOfSight
 
@@ -2335,6 +2343,9 @@ do
     cr:Slider({Name = "Thickness", Min = 1, Max = 5, Default = 2, Flag = "ESP_CrossThick", Callback = function(v) X.Thick = v end})
     cr:Toggle({Name = "Center Dot", Default = true, Flag = "ESP_CrossDot", Callback = function(v) X.Dot = v end})
     cr:ColorPicker({Name = "Color", Default = X.Color, Flag = "ESP_CrossColor", Callback = function(c) X.Color = c end})
+end)
+if not okESP then
+    TabESP:Section("Module Error"):Paragraph({Text = "ESP module failed: " .. tostring(errESP):gsub("<", "&lt;")})
 end
 
 ----------------------------------------------------------------------
