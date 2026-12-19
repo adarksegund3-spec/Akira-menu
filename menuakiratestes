@@ -1,30 +1,28 @@
 --[[
-    DRIP RIVALS  v3.0.0
+    DRIP PVP  v1.0
     Owner  : Angel
     Server : discord.gg/dripmenu
 
     PC     : RightShift = menu | F = fly | Ctrl+Click = click TP
     Mobile : tap the logo = menu
 
-    COMBAT SLOT
-    Procure por "COMBAT SLOT" mais abaixo. Seus blocos originais (ESP, AIMBOT,
-    MOBILE HUD, TAB AIMBOT, TAB VISUALS) entram ali sem alteracao. A API da UI
+    UI: Fluent / WindUI style (graphite theme, shimmer on every surface,
+    live search bar, dashboard stat cards). Public UI API unchanged
     (AddTab / Section / Toggle / Slider / Dropdown / Keybind / ColorPicker /
-    Button / Info / Paragraph, Acc, AccStroke, Connect, OnUnload, Hud, UpdateHud)
-    continua igual.
+    Button / Info / Paragraph, Acc, AccStroke, Connect, OnUnload).
 ]]
 
 ----------------------------------------------------------------------
 -- CONFIG
 ----------------------------------------------------------------------
 local Config = {
-    Name      = "Drip rivals",
-    Version   = "v3.0.0",
+    Name      = "Drip Pvp",
+    Version   = "v1.0",
     Owner     = "Angel",
     Discord   = "discord.gg/dripmenu",
     MenuKey   = Enum.KeyCode.RightShift,
     FlyKey    = Enum.KeyCode.F,
-    ConfigDir = "DripRivals",
+    ConfigDir = "DripPvp",
 }
 
 ----------------------------------------------------------------------
@@ -45,7 +43,7 @@ local Marketplace  = svc("MarketplaceService")
 local VirtualUser  = select(2, pcall(svc, "VirtualUser"))
 
 local env = (getgenv and getgenv()) or _G
-for _, k in {"DripRivals", "DripMenu"} do
+for _, k in {"DripPvp", "DripRivals", "DripMenu"} do
     local old = env[k]
     if old and old.Unload then pcall(old.Unload) end
 end
@@ -58,22 +56,23 @@ local Mobile = UIS.TouchEnabled and not UIS.KeyboardEnabled
 -- THEME (accent live-switchable, every accent-bound instance is tracked)
 ----------------------------------------------------------------------
 local Theme = {
-    Card     = Color3.fromRGB(18, 15, 19),
-    Row      = Color3.fromRGB(27, 22, 27),
-    RowHover = Color3.fromRGB(40, 30, 36),
-    Stroke   = Color3.fromRGB(58, 36, 44),
-    Accent   = Color3.fromRGB(255, 40, 66),
-    Accent2  = Color3.fromRGB(135, 8, 30),
-    Text     = Color3.fromRGB(242, 240, 244),
-    Sub      = Color3.fromRGB(150, 142, 150),
-    Off      = Color3.fromRGB(46, 38, 43),
+    Card     = Color3.fromRGB(14, 14, 16),
+    Row      = Color3.fromRGB(22, 22, 25),
+    RowHover = Color3.fromRGB(34, 34, 38),
+    Stroke   = Color3.fromRGB(52, 52, 58),
+    Accent   = Color3.fromRGB(168, 174, 186),
+    Accent2  = Color3.fromRGB(84, 87, 93),
+    Text     = Color3.fromRGB(240, 241, 244),
+    Sub      = Color3.fromRGB(140, 143, 152),
+    Off      = Color3.fromRGB(42, 42, 47),
 }
 local Presets = {
-    Crimson = Color3.fromRGB(255, 40, 66),
-    Violet  = Color3.fromRGB(150, 90, 255),
-    Ocean   = Color3.fromRGB(40, 150, 255),
-    Emerald = Color3.fromRGB(40, 210, 130),
-    Amber   = Color3.fromRGB(255, 170, 40),
+    Graphite = Color3.fromRGB(168, 174, 186),
+    Crimson  = Color3.fromRGB(255, 40, 66),
+    Violet   = Color3.fromRGB(150, 90, 255),
+    Ocean    = Color3.fromRGB(40, 150, 255),
+    Emerald  = Color3.fromRGB(40, 210, 130),
+    Amber    = Color3.fromRGB(255, 170, 40),
 }
 
 local Bound, AccentHooks = {}, {}
@@ -239,8 +238,32 @@ local function Divider(parent, props, page)
     return Acc(f)
 end
 
+-- soft white sweep laid over any non-layout surface (rows, topbar, tabs, cards)
+local function Gloss(parent, radius, page, alpha, speed)
+    local g = New("UIGradient", {Rotation = 20, Transparency = NumberSequence.new({
+        NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.4, 1),
+        NumberSequenceKeypoint.new(0.5, alpha or 0.92), NumberSequenceKeypoint.new(0.6, 1),
+        NumberSequenceKeypoint.new(1, 1),
+    })})
+    New("Frame", {
+        Parent = parent, Name = "Gloss", Size = UDim2.fromScale(1, 1),
+        BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
+    }, {Corner(radius or 8), g})
+    Shimmer(g, speed or (0.14 + math.random() * 0.1), nil, page)
+    return g
+end
+
+local parked = false
 Connect(RunService.RenderStepped, function()
-    if not Library.Shimmer or not Library.IsOpen then return end
+    if not Library.IsOpen then return end
+    if not Library.Shimmer then
+        if not parked then
+            parked = true
+            for _, e in Shimmers do pcall(function() e.g.Offset = Vector2.new(1, 0) end) end
+        end
+        return
+    end
+    parked = false
     local t = os.clock()
     for _, e in Shimmers do
         local v = e.v
@@ -302,12 +325,12 @@ local function Notify(title, text, dur)
     dur = dur or 4
     local wrap = New("Frame", {Parent = UI.Notifs, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 62)})
     local card = New("Frame", {
-        Parent = wrap, BackgroundColor3 = Color3.fromRGB(16, 12, 15), BorderSizePixel = 0,
+        Parent = wrap, BackgroundColor3 = Color3.fromRGB(14, 14, 16), BorderSizePixel = 0,
         Position = UDim2.new(1, 340, 0, 0), Size = UDim2.fromScale(1, 1), ClipsDescendants = true,
     }, {
         Corner(10),
         ShimmerStroke(1.2, 0.5, 20, nil, Theme.Stroke),
-        New("UIGradient", {Rotation = 20, Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(170, 160, 172))}),
+        New("UIGradient", {Rotation = 20, Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(172, 174, 182))}),
     })
     Acc(New("Frame", {Parent = card, BorderSizePixel = 0, Size = UDim2.new(0, 3, 1, 0)}))
     Label({Parent = card, Position = UDim2.fromOffset(16, 9), Size = UDim2.new(1, -26, 0, 18),
@@ -353,14 +376,14 @@ do
         BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
     }, {
         Corner(18),
-        New("UIGradient", {Color = ColorSequence.new(Color3.fromRGB(24, 12, 17), Color3.fromRGB(6, 6, 8)), Rotation = 55}),
+        New("UIGradient", {Color = ColorSequence.new(Color3.fromRGB(24, 24, 28), Color3.fromRGB(7, 7, 9)), Rotation = 55}),
     })
     local scale = New("UIScale", {Parent = btn, Scale = 1})
     local stroke = New("UIStroke", {Parent = btn, Thickness = 2, Color = Color3.new(1, 1, 1), ApplyStrokeMode = Enum.ApplyStrokeMode.Border})
     UI.LogoGrad = New("UIGradient", {Parent = stroke})
     Bind(UI.LogoGrad, "Color", function(c)
         return ColorSequence.new({
-            ColorSequenceKeypoint.new(0, c), ColorSequenceKeypoint.new(0.5, Color3.fromRGB(35, 8, 14)), ColorSequenceKeypoint.new(1, c),
+            ColorSequenceKeypoint.new(0, c), ColorSequenceKeypoint.new(0.5, Color3.fromRGB(30, 30, 34)), ColorSequenceKeypoint.new(1, c),
         })
     end)
     local txt = Label({
@@ -475,7 +498,7 @@ Icons.gear = function(h, p)
     IDot(h, p, 10, 10, 12)
     New("Frame", {
         Parent = h, AnchorPoint = Vector2.new(.5, .5), Position = UDim2.fromOffset(10, 10),
-        Size = UDim2.fromOffset(5, 5), BackgroundColor3 = Color3.fromRGB(12, 10, 13), BorderSizePixel = 0,
+        Size = UDim2.fromOffset(5, 5), BackgroundColor3 = Color3.fromRGB(12, 12, 14), BorderSizePixel = 0,
     }, {Round()})
 end
 Icons.user = function(h, p)
@@ -533,27 +556,29 @@ do
     local bg = New("UIGradient", {Parent = UI.Body, Rotation = 38})
     Bind(bg, "Color", function(c)
         return ColorSequence.new({
-            ColorSequenceKeypoint.new(0, Color3.fromRGB(8, 7, 10)),
-            ColorSequenceKeypoint.new(0.55, Color3.fromRGB(14, 10, 13)),
-            ColorSequenceKeypoint.new(1, c:Lerp(Color3.new(0, 0, 0), 0.72)),
+            ColorSequenceKeypoint.new(0, Color3.fromRGB(7, 7, 9)),
+            ColorSequenceKeypoint.new(0.55, Color3.fromRGB(13, 13, 15)),
+            ColorSequenceKeypoint.new(1, c:Lerp(Color3.new(0, 0, 0), 0.82)),
         })
     end)
     -- Fluent-style accent wash from the top-left corner
     Acc(New("Frame", {Parent = UI.Body, Size = UDim2.fromScale(1, 1), BorderSizePixel = 0, ZIndex = 0}, {
         Corner(16),
         New("UIGradient", {Rotation = 35, Transparency = NumberSequence.new({
-            NumberSequenceKeypoint.new(0, 0.86), NumberSequenceKeypoint.new(0.45, 1), NumberSequenceKeypoint.new(1, 1),
+            NumberSequenceKeypoint.new(0, 0.9), NumberSequenceKeypoint.new(0.45, 1), NumberSequenceKeypoint.new(1, 1),
         })}),
     }))
-    -- slow diagonal gloss sweep
-    local gloss = New("UIGradient", {Rotation = 20, Transparency = NumberSequence.new({
-        NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.4, 1),
-        NumberSequenceKeypoint.new(0.5, 0.945), NumberSequenceKeypoint.new(0.6, 1), NumberSequenceKeypoint.new(1, 1),
-    })})
-    New("Frame", {
-        Parent = UI.Body, Size = UDim2.fromScale(1, 1), BorderSizePixel = 0, BackgroundColor3 = Color3.new(1, 1, 1), ZIndex = 0,
-    }, {Corner(16), gloss})
-    Shimmer(gloss, 0.12, 0.3)
+    -- two slow diagonal gloss sweeps over the whole window
+    for idx, cfg in {{0.14, 0.3, 0.93}, {0.08, 1.4, 0.965}} do
+        local gloss = New("UIGradient", {Rotation = idx == 1 and 20 or -25, Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.36, 1),
+            NumberSequenceKeypoint.new(0.5, cfg[3]), NumberSequenceKeypoint.new(0.64, 1), NumberSequenceKeypoint.new(1, 1),
+        })})
+        New("Frame", {
+            Parent = UI.Body, Size = UDim2.fromScale(1, 1), BorderSizePixel = 0, BackgroundColor3 = Color3.new(1, 1, 1), ZIndex = 0,
+        }, {Corner(16), gloss})
+        Shimmer(gloss, cfg[1], cfg[2])
+    end
 
     UI.Border = New("UIStroke", {
         Parent = UI.Body, Thickness = 1.5, Color = Color3.new(1, 1, 1), Transparency = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
@@ -561,7 +586,7 @@ do
     UI.BorderGrad = New("UIGradient", {Parent = UI.Border})
     Bind(UI.BorderGrad, "Color", function(c)
         return ColorSequence.new({
-            ColorSequenceKeypoint.new(0, c), ColorSequenceKeypoint.new(0.5, Color3.fromRGB(38, 10, 16)), ColorSequenceKeypoint.new(1, c),
+            ColorSequenceKeypoint.new(0, c), ColorSequenceKeypoint.new(0.5, Color3.fromRGB(40, 40, 46)), ColorSequenceKeypoint.new(1, c),
         })
     end)
 end
@@ -569,6 +594,7 @@ end
 -- Topbar (drag handle)
 UI.Top = New("Frame", {Parent = UI.Body, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, TOP_H)})
 Divider(UI.Top, {AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, 0)})
+Gloss(UI.Top, 14, nil, 0.95, 0.1)
 
 do
     local mark = New("Frame", {
@@ -576,16 +602,45 @@ do
         BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
     }, {Corner(8), AccGrad(45, true)})
     Label({Parent = mark, Size = UDim2.fromScale(1, 1), Text = "D", Font = Enum.Font.GothamBlack,
-        TextSize = 16, TextXAlignment = Enum.TextXAlignment.Center})
+        TextSize = 16, TextXAlignment = Enum.TextXAlignment.Center, TextColor3 = Color3.fromRGB(10, 10, 12)})
 
     local title = Label({
-        Parent = UI.Top, Position = UDim2.fromOffset(52, 8), Size = UDim2.fromOffset(150, 20),
-        Text = "DRIP RIVALS", Font = Enum.Font.GothamBlack, TextSize = 15,
+        Parent = UI.Top, Position = UDim2.fromOffset(52, 8), Size = UDim2.fromOffset(120, 20),
+        Text = "DRIP PVP", Font = Enum.Font.GothamBlack, TextSize = 15,
     })
     local tg = New("UIGradient", {Parent = title, Rotation = 0})
     Bind(tg, "Color", function(c) return ColorSequence.new(Color3.new(1, 1, 1), c) end)
-    Label({Parent = UI.Top, Position = UDim2.fromOffset(52, 27), Size = UDim2.fromOffset(150, 14),
+    Label({Parent = UI.Top, Position = UDim2.fromOffset(52, 27), Size = UDim2.fromOffset(120, 14),
         Text = "by " .. Config.Owner, TextSize = 10, TextColor3 = Theme.Sub})
+
+    -- search bar (filters every tab live)
+    UI.Search = New("Frame", {
+        Parent = UI.Top, AnchorPoint = Vector2.new(0, .5), Position = UDim2.new(0, 178, .5, 0),
+        Size = UDim2.new(1, -(178 + 116), 0, 28), BackgroundColor3 = Theme.Row, BackgroundTransparency = 0.2, BorderSizePixel = 0,
+    }, {Corner(8), Stroke(Theme.Stroke, 1, 0.3)})
+    New("Frame", {
+        Parent = UI.Search, AnchorPoint = Vector2.new(.5, .5), Position = UDim2.fromOffset(15, 13),
+        Size = UDim2.fromOffset(9, 9), BackgroundTransparency = 1, BorderSizePixel = 0,
+    }, {Round(), Stroke(Theme.Sub, 1.5, 0)})
+    New("Frame", {
+        Parent = UI.Search, AnchorPoint = Vector2.new(.5, .5), Position = UDim2.fromOffset(21, 19),
+        Size = UDim2.fromOffset(5, 1.5), Rotation = 45, BackgroundColor3 = Theme.Sub, BorderSizePixel = 0,
+    })
+    UI.SearchBox = New("TextBox", {
+        Parent = UI.Search, BackgroundTransparency = 1, Position = UDim2.fromOffset(30, 0), Size = UDim2.new(1, -38, 1, 0),
+        Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = Theme.Text, PlaceholderText = "Search features...",
+        PlaceholderColor3 = Theme.Sub, Text = "", ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left,
+        BorderSizePixel = 0,
+    })
+    do
+        local st = UI.Search:FindFirstChildOfClass("UIStroke")
+        UI.SearchBox.Focused:Connect(function()
+            Tween(st, .2, {Color = Theme.Accent, Transparency = 0.1})
+        end)
+        UI.SearchBox.FocusLost:Connect(function()
+            Tween(st, .2, {Color = Theme.Stroke, Transparency = 0.3})
+        end)
+    end
 
     UI.Pill = New("Frame", {
         Parent = UI.Top, AnchorPoint = Vector2.new(1, .5), Position = UDim2.new(1, -52, .5, 0), Size = UDim2.fromOffset(48, 20),
@@ -652,6 +707,7 @@ UI.User = New("Frame", {
     Parent = UI.Side, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 8, 1, -10),
     Size = UDim2.new(1, -18, 0, 48), BackgroundColor3 = Theme.Row, BackgroundTransparency = 0.3, BorderSizePixel = 0,
 }, {Corner(10), ShimmerStroke(1, 0.3, 30, nil, Theme.Stroke)})
+Gloss(UI.User, 10, nil, 0.93)
 do
     local avatar = New("ImageLabel", {
         Parent = UI.User, Position = UDim2.fromOffset(7, 7), Size = UDim2.fromOffset(34, 34),
@@ -661,6 +717,11 @@ do
         Text = LP.DisplayName, Font = Enum.Font.GothamBold, TextSize = 12, TextTruncate = Enum.TextTruncate.AtEnd})
     Label({Parent = UI.User, Position = UDim2.fromOffset(48, 25), Size = UDim2.new(1, -52, 0, 14),
         Text = "@" .. LP.Name, TextSize = 10, TextColor3 = Theme.Sub, TextTruncate = Enum.TextTruncate.AtEnd})
+    -- online dot
+    New("Frame", {
+        Parent = UI.User, AnchorPoint = Vector2.new(.5, .5), Position = UDim2.fromOffset(38, 38),
+        Size = UDim2.fromOffset(9, 9), BackgroundColor3 = Color3.fromRGB(60, 220, 120), BorderSizePixel = 0, ZIndex = 3,
+    }, {Round(), Stroke(Color3.fromRGB(12, 12, 14), 2, 0)})
     task.spawn(function()
         local ok, img = pcall(function()
             return Players:GetUserThumbnailAsync(LP.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
@@ -682,16 +743,17 @@ local function Register(flag, getter, setter)
 end
 
 local function Fluent(inst)
-    New("UIGradient", {Parent = inst, Rotation = 90, Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(176, 170, 184))})
+    New("UIGradient", {Parent = inst, Rotation = 90, Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(186, 188, 196))})
 end
 
-local function MakeRow(parent, height, order, clickable)
+local function MakeRowBase(parent, height, order, clickable, page)
     local row = New(clickable and "TextButton" or "Frame", {
         Parent = parent, BackgroundColor3 = Theme.Row, BackgroundTransparency = 0.1,
         Size = UDim2.new(1, 0, 0, height), LayoutOrder = order, BorderSizePixel = 0,
     }, {Corner(8), Stroke(Theme.Stroke, 1, 0.35)})
     if clickable then row.Text = "" row.AutoButtonColor = false end
     Fluent(row)
+    Gloss(row, 8, page, 0.93)
     return row
 end
 
@@ -765,17 +827,30 @@ local function KeyText(k)
 end
 
 local function CreateSection(tab, title)
+    -- local shadow: every row of this section shimmers only while its page is visible
+    local function MakeRow(parent, height, order, clickable)
+        return MakeRowBase(parent, height, order, clickable, tab.Page)
+    end
+
     local card = New("Frame", {
         Parent = tab.Scroll, BackgroundColor3 = Theme.Card, BackgroundTransparency = 0.2,
         Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BorderSizePixel = 0,
         LayoutOrder = tab.NextOrder(),
     }, {
-        Corner(12), ShimmerStroke(1.2, 0.1, 20, tab.Page, Theme.Stroke), Pad(10, 10, 10, 10),
+        Corner(12), ShimmerStroke(1.2, 0.25, 20, tab.Page, Theme.Stroke), Pad(10, 10, 10, 10),
         New("UIListLayout", {Padding = UDim.new(0, 7), SortOrder = Enum.SortOrder.LayoutOrder}),
     })
     Fluent(card)
     local order = 1
     local function nxt() order += 1 return order end
+
+    -- search registry
+    local secInfo = {Card = card, Title = title and title:lower() or "", Items = {}}
+    tab.Sections[#tab.Sections + 1] = secInfo
+    local function track(frame, name)
+        secInfo.Items[#secInfo.Items + 1] = {frame, tostring(name or ""):lower()}
+        return frame
+    end
 
     if title then
         local head = New("Frame", {Parent = card, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 18), LayoutOrder = 0})
@@ -796,6 +871,7 @@ local function CreateSection(tab, title)
 
     function Sec:Paragraph(o)
         local row = MakeRow(card, 0, nxt())
+        track(row, "")
         row.AutomaticSize = Enum.AutomaticSize.Y
         row.Size = UDim2.new(1, 0, 0, 0)
         Pad(12, 9, 12, 9).Parent = row
@@ -805,6 +881,7 @@ local function CreateSection(tab, title)
 
     function Sec:Info(o)
         local row = MakeRow(card, ROW, nxt())
+        track(row, o.Name)
         Label({Parent = row, Position = UDim2.fromOffset(12, 0), Size = UDim2.new(0.4, 0, 1, 0), Text = o.Name, TextColor3 = Theme.Sub})
         local right = o.Copy and 74 or 12
         local val = Label({Parent = row, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -right, 0, 0),
@@ -833,20 +910,21 @@ local function CreateSection(tab, title)
     function Sec:Toggle(o)
         local state = false
         local row = MakeRow(card, ROW, nxt(), true)
+        track(row, o.Name)
         Hover(row)
         Ripple(row)
         local label = Label({Parent = row, Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -66, 1, 0), Text = o.Name,
             TextColor3 = Theme.Sub, TextTruncate = Enum.TextTruncate.AtEnd})
-        local track = New("Frame", {
+        local track_ = New("Frame", {
             Parent = row, AnchorPoint = Vector2.new(1, .5), Position = UDim2.new(1, -12, .5, 0),
             Size = UDim2.fromOffset(40, 22), BackgroundColor3 = Theme.Off, BorderSizePixel = 0,
         }, {Corner(11), Stroke(Theme.Stroke, 1, 0.5)})
         local fill = New("Frame", {
-            Parent = track, Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1),
+            Parent = track_, Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1),
             BackgroundTransparency = 1, BorderSizePixel = 0,
         }, {Corner(11), AccGrad(0)})
         local knob = New("Frame", {
-            Parent = track, AnchorPoint = Vector2.new(0, .5), Position = UDim2.new(0, 3, .5, 0),
+            Parent = track_, AnchorPoint = Vector2.new(0, .5), Position = UDim2.new(0, 3, .5, 0),
             Size = UDim2.fromOffset(16, 16), BackgroundColor3 = Theme.Text, BorderSizePixel = 0, ZIndex = 2,
         }, {Corner(8)})
         local function set(v, silent, instant)
@@ -872,6 +950,7 @@ local function CreateSection(tab, title)
         local value = o.Default or min
         local H = Mobile and 60 or 54
         local row = MakeRow(card, H, nxt())
+        track(row, o.Name)
         Hover(row)
         Label({Parent = row, Position = UDim2.fromOffset(12, 7), Size = UDim2.new(1, -96, 0, 18), Text = o.Name,
             TextColor3 = Theme.Sub, TextTruncate = Enum.TextTruncate.AtEnd})
@@ -922,6 +1001,7 @@ local function CreateSection(tab, title)
 
     function Sec:Button(o)
         local row = MakeRow(card, ROW, nxt(), true)
+        track(row, o.Name)
         Hover(row)
         local glow = New("Frame", {
             Parent = row, Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1),
@@ -951,7 +1031,9 @@ local function CreateSection(tab, title)
             Parent = card, BackgroundColor3 = Theme.Row, BackgroundTransparency = 0.1, Size = UDim2.new(1, 0, 0, ROW),
             ClipsDescendants = true, LayoutOrder = nxt(), BorderSizePixel = 0,
         }, {Corner(8), Stroke(Theme.Stroke, 1, 0.35)})
+        track(holder, o.Name)
         Fluent(holder)
+        Gloss(holder, 8, tab.Page, 0.93)
         local head = New("TextButton", {Parent = holder, Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, ROW)})
         Ripple(head)
         Label({Parent = head, Position = UDim2.fromOffset(12, 0), Size = UDim2.new(0.5, -12, 1, 0), Text = o.Name,
@@ -1015,6 +1097,7 @@ local function CreateSection(tab, title)
     function Sec:Keybind(o)
         local key = o.Default
         local row = MakeRow(card, ROW, nxt(), true)
+        track(row, o.Name)
         Hover(row)
         Ripple(row)
         Label({Parent = row, Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -90, 1, 0), Text = o.Name, TextColor3 = Theme.Sub})
@@ -1066,7 +1149,9 @@ local function CreateSection(tab, title)
             Parent = card, BackgroundColor3 = Theme.Row, BackgroundTransparency = 0.1, Size = UDim2.new(1, 0, 0, ROW),
             ClipsDescendants = true, LayoutOrder = nxt(), BorderSizePixel = 0,
         }, {Corner(8), Stroke(Theme.Stroke, 1, 0.35)})
+        track(holder, o.Name)
         Fluent(holder)
+        Gloss(holder, 8, tab.Page, 0.93)
         local head = New("TextButton", {Parent = holder, Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, ROW)})
         Ripple(head)
         Label({Parent = head, Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -60, 1, 0), Text = o.Name, TextColor3 = Theme.Sub})
@@ -1156,6 +1241,7 @@ function Library:AddTab(name, icon)
     local ic = MakeIcon(btn, icon or name, 12)
     local txt = Label({Parent = btn, Position = UDim2.fromOffset(40, 0), Size = UDim2.new(1, -44, 1, 0), Text = name,
         TextColor3 = Theme.Sub, Font = Enum.Font.GothamBold, TextSize = Mobile and 12 or 13, TextTruncate = Enum.TextTruncate.AtEnd})
+    Gloss(btn, 8, nil, 0.94, 0.12)
 
     local page = New("CanvasGroup", {
         Parent = UI.Content, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Visible = false, BorderSizePixel = 0,
@@ -1167,7 +1253,7 @@ function Library:AddTab(name, icon)
     }, {Pad(12, 12, 12, 12), New("UIListLayout", {Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder})})
     Acc(scroll, "ScrollBarImageColor3")
 
-    local tab = {Name = name, Btn = btn, Ind = ind, Icon = ic, Txt = txt, Page = page, Scroll = scroll}
+    local tab = {Name = name, Btn = btn, Ind = ind, Icon = ic, Txt = txt, Page = page, Scroll = scroll, Sections = {}}
     local order = 0
     tab.NextOrder = function() order += 1 return order end
     tab.Section = function(_, title) return CreateSection(tab, title) end
@@ -1196,6 +1282,33 @@ AccentHooks[#AccentHooks + 1] = function(c)
     if CurrentTab then CurrentTab.Icon.Set(c, true) end
 end
 
+-- live search across every tab
+local function ApplyFilter(raw)
+    local q = ((raw or ""):lower():gsub("^%s+", ""):gsub("%s+$", ""))
+    local firstHit, curHit = nil, false
+    for _, t in Tabs do
+        local hits = 0
+        for _, s in t.Sections do
+            local tm = q ~= "" and s.Title ~= "" and s.Title:find(q, 1, true) ~= nil
+            local any = false
+            for _, it in s.Items do
+                local m = q == "" or tm or it[2]:find(q, 1, true) ~= nil
+                it[1].Visible = m
+                if m then any = true end
+            end
+            local showCard = q == "" or tm or any
+            s.Card.Visible = showCard
+            if showCard and q ~= "" then hits += 1 end
+        end
+        if q ~= "" and hits > 0 then
+            firstHit = firstHit or t
+            if t == CurrentTab then curHit = true end
+        end
+    end
+    if q ~= "" and firstHit and not curHit then SelectTab(firstHit) end
+end
+Connect(UI.SearchBox:GetPropertyChangedSignal("Text"), function() ApplyFilter(UI.SearchBox.Text) end)
+
 ----------------------------------------------------------------------
 -- LAYOUT + OPEN / CLOSE
 ----------------------------------------------------------------------
@@ -1222,6 +1335,7 @@ local function Layout()
     UI.User.Visible = WinH >= 330
     UI.TabList.Size = UDim2.new(1, -16, 1, UI.User.Visible and -100 or -42)
     UI.Pill.Visible = WinW >= 380
+    UI.Search.Visible = WinW >= 420
     if Library.IsOpen then UI.Scale.Scale = s end
     if not WinPos then
         WinPos = Vector2.new((vp.X - WinW * s) / 2, (vp.Y - WinH * s) / 2)
@@ -1239,7 +1353,7 @@ SetOpen = function(v)
         UI.Scale.Scale = UserScale * 0.88
         Tween(UI.Scale, .5, {Scale = UserScale}, Enum.EasingStyle.Back)
         Tween(UI.Border, .45, {Transparency = 0})
-        Tween(UI.Glow, .7, {BackgroundTransparency = 0.93})
+        Tween(UI.Glow, .7, {BackgroundTransparency = 0.94})
         if CurrentTab then PageIn(CurrentTab) end
     else
         Tween(UI.Scale, .25, {Scale = UserScale * 0.92}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
@@ -1446,7 +1560,7 @@ function Library:LoadConfig(slot)
 end
 
 ----------------------------------------------------------------------
--- TAB: MAIN
+-- TAB: MAIN  (dashboard)
 ----------------------------------------------------------------------
 local TabMain = Library:AddTab("Main", "home")
 
@@ -1471,15 +1585,40 @@ do
         Text = Config.Name .. "  -  " .. Config.Version, TextSize = 12, TextColor3 = Theme.Sub,
         TextTruncate = Enum.TextTruncate.AtEnd})
 
+    -- dashboard stat cards
+    local statsRow = hero:Custom(64)
+    New("UIListLayout", {
+        Parent = statsRow, FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 8),
+        SortOrder = Enum.SortOrder.LayoutOrder,
+    })
+    local function StatCard(idx, title)
+        local c = New("Frame", {
+            Parent = statsRow, BackgroundColor3 = Theme.Row, BackgroundTransparency = 0.1,
+            Size = UDim2.new(1 / 3, -6, 1, 0), LayoutOrder = idx, BorderSizePixel = 0,
+        }, {Corner(10), Stroke(Theme.Stroke, 1, 0.35)})
+        Fluent(c)
+        Gloss(c, 10, TabMain.Page, 0.92)
+        Label({Parent = c, Position = UDim2.fromOffset(10, 8), Size = UDim2.new(1, -20, 0, 14), Text = title,
+            TextSize = 10, TextColor3 = Theme.Sub, TextTruncate = Enum.TextTruncate.AtEnd})
+        local val = Label({Parent = c, Position = UDim2.fromOffset(10, 22), Size = UDim2.new(1, -20, 0, 26), Text = "--",
+            Font = Enum.Font.GothamBlack, TextSize = Mobile and 16 or 20, TextTruncate = Enum.TextTruncate.AtEnd})
+        New("Frame", {
+            Parent = c, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 10, 1, -7),
+            Size = UDim2.new(1, -20, 0, 2), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
+        }, {Corner(1), AccGrad(0)})
+        return {Set = function(_, v) val.Text = tostring(v) end}
+    end
+    local statFPS  = StatCard(1, "FPS")
+    local statPing = StatCard(2, "PING")
+    local statPl   = StatCard(3, "PLAYERS")
+    statPl:Set(#Players:GetPlayers())
+
     local credits = TabMain:Section("Credits")
     credits:Info({Name = "Owner", Value = Config.Owner})
     credits:Info({Name = "Server", Value = Config.Discord, Copy = true})
     credits:Info({Name = "Version", Value = Config.Version})
 
     local session = TabMain:Section("Session")
-    local infoFPS  = session:Info({Name = "FPS", Value = "--"})
-    local infoPing = session:Info({Name = "Ping", Value = "--"})
-    local infoPl   = session:Info({Name = "Players", Value = #Players:GetPlayers()})
     local infoGame = session:Info({Name = "Game", Value = "..."})
     local exec = "Unknown"
     pcall(function() if identifyexecutor then exec = (identifyexecutor()) end end)
@@ -1496,11 +1635,11 @@ do
         frames += 1
         acc += dt
         if acc >= 1 then
-            infoFPS:Set(math.floor(frames / acc + 0.5))
+            statFPS:Set(math.floor(frames / acc + 0.5))
             frames, acc = 0, 0
             local ok, ping = pcall(function() return Stats.Network.ServerStatsItem["Data Ping"]:GetValue() end)
-            infoPing:Set(ok and (math.floor(ping) .. " ms") or "--")
-            infoPl:Set(#Players:GetPlayers())
+            statPing:Set(ok and (math.floor(ping) .. " ms") or "--")
+            statPl:Set(#Players:GetPlayers())
         end
     end)
 
@@ -2447,7 +2586,7 @@ local TabSet = Library:AddTab("Settings", "gear")
 
 do
     local ui = TabSet:Section("Interface")
-    ui:Dropdown({Name = "Theme", Options = {"Crimson", "Violet", "Ocean", "Emerald", "Amber"}, Default = "Crimson", Flag = "UI_Theme",
+    ui:Dropdown({Name = "Theme", Options = {"Graphite", "Crimson", "Violet", "Ocean", "Emerald", "Amber"}, Default = "Graphite", Flag = "UI_Theme",
         Callback = function(v) SetAccent(Presets[v]) end})
     ui:Slider({Name = "UI Scale", Min = 0.7, Max = 1.2, Increment = 0.05, Default = 1, Flag = "UI_Scale", Callback = function(v)
         UserScale = v
@@ -2470,7 +2609,7 @@ do
     cfg:Button({Name = "Load Config", Callback = function() Library:LoadConfig(slot) end})
 
     local dg = TabSet:Section("Danger Zone")
-    dg:Button({Name = "Unload Drip rivals", Callback = function() Library.Unload() end})
+    dg:Button({Name = "Unload " .. Config.Name, Callback = function() Library.Unload() end})
 end
 
 ----------------------------------------------------------------------
@@ -2480,9 +2619,9 @@ function Library.Unload()
     for _, c in Connections do pcall(function() c:Disconnect() end) end
     for _, f in Cleanups do pcall(f) end
     pcall(function() Gui:Destroy() end)
-    env.DripRivals = nil
+    env.DripPvp = nil
 end
-env.DripRivals = Library
+env.DripPvp = Library
 
 Layout()
 SelectTab(Tabs[1], true)
